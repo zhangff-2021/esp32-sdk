@@ -27,6 +27,8 @@ static p1_ready_signal_t accepted_signal;
 static char accepted_ready_session_id[64];
 static char accepted_ready_wake_id[64];
 static char accepted_room[128];
+static char allowed_ready_caller[128] = "agent-frontdesk";
+static char trace_id[128] = "trace-unknown";
 
 void log_memory_info(const char *stage)
 {
@@ -87,9 +89,19 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     char session_id[sizeof(current_session_id)];
     char wake_id[sizeof(current_wake_id)];
     char room[sizeof(current_room)];
+    char dispatch_id[128];
+    char job_id[128];
+    char agent_identity[128];
+    char model_ready_at[64];
+    char request_trace_id[sizeof(trace_id)];
     bool parsed = copy_json_string(root, "session_id", session_id, sizeof(session_id)) &&
                   copy_json_string(root, "wake_id", wake_id, sizeof(wake_id)) &&
-                  copy_json_string(root, "room", room, sizeof(room));
+                  copy_json_string(root, "room", room, sizeof(room)) &&
+                  copy_json_string(root, "dispatch_id", dispatch_id, sizeof(dispatch_id)) &&
+                  copy_json_string(root, "job_id", job_id, sizeof(job_id)) &&
+                  copy_json_string(root, "agent_identity", agent_identity, sizeof(agent_identity)) &&
+                  copy_json_string(root, "model_ready_at", model_ready_at, sizeof(model_ready_at)) &&
+                  copy_json_string(root, "trace_id", request_trace_id, sizeof(request_trace_id));
     cJSON_Delete(root);
     if (!parsed) {
         livekit_rpc_return_error("Invalid ready payload");
@@ -108,15 +120,29 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
     bool valid = p1_ready_accept(&signal, &session, now_ms);
     bool duplicate = accepted_ready && p1_ready_is_duplicate(&signal, &accepted_signal);
+    bool authorized = invocation->caller_identity != NULL &&
+                      strcmp(invocation->caller_identity, allowed_ready_caller) == 0;
+    p1_ready_reason_t reason = P1_READY_REASON_OK;
+    if (!authorized) {
+        reason = P1_READY_REASON_UNAUTHORIZED;
+    } else if (!valid && signal.received_at_ms > session.wake_ms + p1_ready_window_ms) {
+        reason = P1_READY_REASON_STALE_READY;
+    } else if (!valid) {
+        reason = P1_READY_REASON_OLD_SESSION_READY;
+    } else if (duplicate) {
+        reason = P1_READY_REASON_DUPLICATE_READY;
+    }
+    p1_ready_ack_t ack = p1_ready_build_ack(reason, "SILENT", now_ms, request_trace_id);
     int64_t delta_ms = (int64_t)signal.received_at_ms - (int64_t)current_wake_ts_ms;
     ESP_LOGI(TAG,
-             "[P1] ready source=%s session_id=%s wake_id=%s room=%s wake_ts=%u agent_ready_ts=%u delta_ms=%lld valid=%d duplicate=%d",
+             "[P1] ready source=%s session_id=%s wake_id=%s room=%s trace_id=%s wake_ts=%u agent_ready_ts=%u delta_ms=%lld valid=%d duplicate=%d reason=%s",
              invocation->caller_identity != NULL ? invocation->caller_identity : "unknown",
-             session_id, wake_id, room, current_wake_ts_ms,
-             signal.received_at_ms, (long long)delta_ms, valid, duplicate);
+             session_id, wake_id, room, request_trace_id, current_wake_ts_ms,
+             signal.received_at_ms, (long long)delta_ms, valid, duplicate,
+             p1_ready_reason_name(reason));
 
-    if (!valid || duplicate) {
-        livekit_rpc_return_error("Ready ignored");
+    if (!ack.ok) {
+        livekit_rpc_return_error(p1_ready_reason_name(reason));
         return;
     }
 
@@ -128,6 +154,7 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     accepted_signal.room = accepted_room;
     accepted_signal.received_at_ms = signal.received_at_ms;
     accepted_ready = true;
+    strlcpy(trace_id, request_trace_id, sizeof(trace_id));
     p1_media_set_live();
     livekit_rpc_return_ok(NULL);
 }
@@ -160,6 +187,7 @@ void join_room(void)
         return;
     }
     livekit_room_rpc_register(room_handle, "agent_ready", on_agent_ready);
+    ESP_LOGI(TAG, "[P1] ready allowed callers=%s", allowed_ready_caller);
 
     livekit_err_t connect_res;
 #ifdef CONFIG_LK_EXAMPLE_USE_SANDBOX
@@ -199,6 +227,7 @@ void leave_room(void)
     }
     p1_media_set_silent();
     accepted_ready = false;
+    trace_id[0] = '\0';
     if (livekit_room_close(room_handle) != LIVEKIT_ERR_NONE) {
         ESP_LOGE(TAG, "Failed to leave room");
     }

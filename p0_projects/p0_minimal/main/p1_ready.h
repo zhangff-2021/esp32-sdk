@@ -5,6 +5,29 @@
 
 extern const uint32_t p1_ready_window_ms;
 
+typedef enum {
+    P1_READY_REASON_OK = 0,
+    P1_READY_REASON_DUPLICATE_READY,
+    P1_READY_REASON_OLD_SESSION_READY,
+    P1_READY_REASON_STALE_READY,
+    P1_READY_REASON_UNAUTHORIZED,
+} p1_ready_reason_t;
+
+typedef struct {
+    bool ok;
+    p1_ready_reason_t reason;
+    const char *state;
+    uint32_t received_at_ms;
+    const char *trace_id;
+} p1_ready_ack_t;
+
+const char *p1_ready_reason_name(p1_ready_reason_t reason);
+
+p1_ready_ack_t p1_ready_build_ack(p1_ready_reason_t reason,
+                                  const char *state,
+                                  uint32_t received_at_ms,
+                                  const char *trace_id);
+
 typedef struct {
     const char *session_id;
     const char *wake_id;
