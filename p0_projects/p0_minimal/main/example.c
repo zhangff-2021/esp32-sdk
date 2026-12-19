@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -32,6 +33,8 @@ static char accepted_room[128];
 static char allowed_ready_caller[128] = "agent-frontdesk";
 static char trace_id[128] = "trace-unknown";
 static p2_transport_state_t p2_transport;
+
+static void log_p2_transport(const char *stage);
 
 void log_memory_info(const char *stage)
 {
@@ -158,6 +161,14 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
         reason = P1_READY_REASON_DUPLICATE_READY;
     }
     p1_ready_ack_t ack = p1_ready_build_ack(reason, "SILENT", now_ms, request_trace_id);
+    char ack_payload[256];
+    snprintf(ack_payload, sizeof(ack_payload),
+             "{\"ok\":%s,\"reason\":\"%s\",\"state\":\"%s\",\"received_at_ms\":%u,\"trace_id\":\"%s\"}",
+             ack.ok ? "true" : "false",
+             p1_ready_reason_name(ack.reason),
+             ack.ok ? "LIVE" : "SILENT",
+             (unsigned)ack.received_at_ms,
+             request_trace_id);
     int64_t delta_ms = (int64_t)signal.received_at_ms - (int64_t)current_wake_ts_ms;
     ESP_LOGI(TAG,
              "[P1] ready source=%s session_id=%s wake_id=%s room=%s trace_id=%s wake_ts=%u agent_ready_ts=%u delta_ms=%lld valid=%d duplicate=%d stale=%d reason=%s",
@@ -167,7 +178,7 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
              stale, p1_ready_reason_name(reason));
 
     if (!ack.ok) {
-        livekit_rpc_return_error(p1_ready_reason_name(reason));
+        livekit_rpc_return_error((char *)p1_ready_reason_name(reason));
         return;
     }
 
@@ -187,7 +198,7 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     strlcpy(trace_id, request_trace_id, sizeof(trace_id));
     p1_media_set_live();
     log_p2_transport("ready");
-    livekit_rpc_return_ok(NULL);
+    livekit_rpc_return_ok(ack_payload);
 }
 
 void handle_ready_timeout(void)
@@ -203,6 +214,8 @@ void join_room(void)
         ESP_LOGE(TAG, "Room already created");
         return;
     }
+
+    current_wake_ts_ms = (uint32_t)esp_log_timestamp();
 
 #ifdef CONFIG_LK_P2_USE_DIRECT_LIVEKIT
     p2_transport_state_init(&p2_transport, P2_TRANSPORT_DIRECT_LIVEKIT, 0);
