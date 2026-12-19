@@ -118,7 +118,9 @@ class P2TransportContractTest(unittest.TestCase):
             self.assertIn(param, self.header)
             self.assertIn(param, self.source)
         match_body = self.source.split("bool p2_transport_ready_fields_match", 1)[1]
-        self.assertIn("field_equal(ready_job_id, expected->dispatch_id)", match_body)
+        self.assertIn("field_set(ready_job_id)", match_body)
+        self.assertNotIn("field_equal(ready_job_id, expected->dispatch_id)", match_body)
+        self.assertIn("field_equal(ready_job_id, expected->job_id)", match_body)
 
     def test_session_grant_is_platform_authored(self):
         for field in (

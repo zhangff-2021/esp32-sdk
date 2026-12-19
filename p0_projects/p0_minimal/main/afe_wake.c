@@ -24,6 +24,8 @@ static const char *TAG = "afe_wake";
 #define AFE_WAKE_FETCH_STACK      (6 * 1024)
 #define AFE_WAKE_RB_SIZE          (512 * 1024)
 #define AFE_WAKE_COOLDOWN_MS      3000
+#define AFE_WAKE_MIC_GAIN_DB      30.0f
+#define AFE_WAKE_REF_GAIN_DB      30.0f
 
 static const esp_afe_sr_iface_t *s_afe_iface;
 static void *s_afe_data;
@@ -67,6 +69,16 @@ static void feed_task(void *arg)
         s_running = false;
         vTaskDelete(NULL);
         return;
+    }
+    err = esp_codec_dev_set_in_channel_gain(
+        record, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), AFE_WAKE_MIC_GAIN_DB);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "set mic gain failed: %s", esp_err_to_name(err));
+    }
+    err = esp_codec_dev_set_in_channel_gain(
+        record, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), AFE_WAKE_REF_GAIN_DB);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "set reference gain failed: %s", esp_err_to_name(err));
     }
     ESP_LOGI(TAG, "feed task started: chunksize=%d bytes=%u",
              s_feed_chunksize, (unsigned)input_bytes);

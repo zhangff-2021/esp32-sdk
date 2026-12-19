@@ -26,7 +26,9 @@ typedef enum {
 } p2_capturer_state_t;
 
 typedef enum {
-    P2_CALL_STATE_IDLE = 0,
+    P2_CALL_STATE_BOOTING = 0,
+    P2_CALL_STATE_CONNECTING_ROOM,
+    P2_CALL_STATE_IDLE,
     P2_CALL_STATE_WAKING,
     P2_CALL_STATE_WAIT_READY,
     P2_CALL_STATE_READY,
@@ -40,6 +42,7 @@ typedef struct {
     char wake_id[64];
     char room[128];
     char dispatch_id[128];
+    char job_id[128];
     char agent_identity[128];
     char trace_id[128];
 } p2_current_session_t;
@@ -61,6 +64,8 @@ void p2_transport_state_init(p2_transport_state_t *state,
 
 bool p2_transport_mark_room_connected(p2_transport_state_t *state);
 
+bool p2_transport_mark_room_connecting(p2_transport_state_t *state);
+
 bool p2_transport_mark_room_disconnected(p2_transport_state_t *state);
 
 bool p2_transport_begin_wake(p2_transport_state_t *state,
@@ -73,6 +78,7 @@ bool p2_transport_apply_session_grant(p2_transport_state_t *state,
                                       const char *wake_id,
                                       const char *room,
                                       const char *identity,
+                                      const char *job_id,
                                       const char *agent_identity,
                                       const char *trace_id);
 

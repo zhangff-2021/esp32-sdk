@@ -181,6 +181,7 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
                   copy_json_string(root, "wake_id", candidate.wake_id, sizeof(candidate.wake_id)) &&
                   copy_json_string(root, "session_id", candidate.session_id, sizeof(candidate.session_id)) &&
                   copy_json_string(root, "dispatch_id", candidate.dispatch_id, sizeof(candidate.dispatch_id)) &&
+                  copy_json_string(root, "job_id", candidate.job_id, sizeof(candidate.job_id)) &&
                   copy_json_string(root, "room", candidate.room, sizeof(candidate.room)) &&
                   copy_json_string(root, "identity", candidate.identity, sizeof(candidate.identity)) &&
                   copy_json_string(root, "trace_id", candidate.trace_id, sizeof(candidate.trace_id));
@@ -188,7 +189,7 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
     if (!cJSON_IsNumber(expires_at)) {
         parsed = false;
     } else {
-        candidate.expires_at = (uint32_t)expires_at->valueint;
+        candidate.expires_at = (uint32_t)expires_at->valuedouble;
     }
     cJSON_Delete(root);
     if (!parsed) {
@@ -196,11 +197,11 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
         return;
     }
 
-    uint32_t now_ms = (uint32_t)esp_log_timestamp();
+    uint32_t now_sec = (uint32_t)time(NULL);
     p2_session_grant_reason_t reason = p2_session_grant_apply(&pending_grant, &candidate,
                                                                P2_DEVICE_ID, current_wake_id,
                                                                current_room, media_config.identity,
-                                                               now_ms);
+                                                               now_sec);
     if (reason != P2_SESSION_GRANT_REASON_OK) {
         ESP_LOGE(TAG, "[P2] session grant rejected reason=%s trace_id=%s",
                  p2_session_grant_reason_name(reason), candidate.trace_id);
@@ -213,6 +214,7 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
                                                      candidate.wake_id,
                                                      candidate.room,
                                                      candidate.identity,
+                                                     candidate.job_id,
                                                      allowed_ready_caller,
                                                      candidate.trace_id);
     if (!accepted) {
@@ -221,6 +223,7 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
         return;
     }
     session_grant = pending_grant;
+    uint32_t now_ms = (uint32_t)esp_log_timestamp();
     ready_deadline_ms = now_ms + P2_READY_TIMEOUT_MS;
     livekit_rpc_return_ok("{\"ok\":true,\"reason\":\"OK\",\"state\":\"WAIT_READY\"}");
     log_p2_transport("session_grant");
@@ -229,7 +232,7 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
 {
     (void)ctx;
-    if (!p2_session_grant_is_valid(&session_grant, (uint32_t)esp_log_timestamp())) {
+    if (!p2_session_grant_is_valid(&session_grant, (uint32_t)time(NULL))) {
         livekit_rpc_return_error("NO_SESSION_GRANT");
         return;
     }
@@ -284,7 +287,7 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
                                                         request_trace_id, &p2_transport.session,
                                                         allowed_ready_caller);
     bool valid = fields_match && p1_ready_accept(&signal, &session, now_ms);
-    bool duplicate = accepted_ready && p1_ready_is_duplicate(&signal, &accepted_signal);
+    bool duplicate = p1_ready_is_duplicate(&signal, &accepted_signal);
     bool stale = !valid && signal.received_at_ms > session.wake_ms + p1_ready_window_ms;
     bool authorized = invocation != NULL && invocation->caller_identity != NULL &&
                       strcmp(invocation->caller_identity, allowed_ready_caller) == 0 &&
@@ -292,14 +295,14 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     p1_ready_reason_t reason = P1_READY_REASON_OK;
     if (!authorized) {
         reason = P1_READY_REASON_UNAUTHORIZED;
+    } else if (duplicate) {
+        reason = P1_READY_REASON_DUPLICATE_READY;
     } else if (p2_transport.call_state != P2_CALL_STATE_WAIT_READY) {
         reason = P1_READY_REASON_NO_ACTIVE_WAKE;
     } else if (stale) {
         reason = P1_READY_REASON_STALE_READY;
     } else if (!valid) {
         reason = P1_READY_REASON_OLD_SESSION_READY;
-    } else if (duplicate) {
-        reason = P1_READY_REASON_DUPLICATE_READY;
     }
 
     p1_ready_ack_t ack = p1_ready_build_ack(reason, "SILENT", now_ms, request_trace_id);
@@ -466,6 +469,7 @@ void join_room(void)
 #else
     p2_transport_state_init(&p2_transport, P2_TRANSPORT_GATEWAY, "trace-boot");
 #endif
+    p2_transport_mark_room_connecting(&p2_transport);
     p2_session_grant_clear(&session_grant);
     log_p2_transport("configured");
 
