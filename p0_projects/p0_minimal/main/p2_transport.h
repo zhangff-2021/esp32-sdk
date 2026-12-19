@@ -63,6 +63,8 @@ bool p2_transport_apply_ready(p2_transport_state_t *state,
 
 bool p2_transport_apply_hangup(p2_transport_state_t *state);
 
+bool p2_transport_apply_ready_timeout(p2_transport_state_t *state);
+
 const char *p2_transport_name(p2_transport_type_t type);
 
 const char *p2_transport_fallback_reason_name(p2_transport_fallback_reason_t reason);

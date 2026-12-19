@@ -24,6 +24,7 @@ static char current_room[128] = "room-a";
 static uint32_t current_wake_ms;
 static uint32_t current_wake_ts_ms;
 static bool accepted_ready;
+static bool leaving_room;
 static p1_ready_signal_t accepted_signal;
 static char accepted_ready_session_id[64];
 static char accepted_ready_wake_id[64];
@@ -57,8 +58,10 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
     if (state == LIVEKIT_CONNECTION_STATE_DISCONNECTED) {
         accepted_ready = false;
         p1_media_set_silent();
-        if (p2_transport.active == P2_TRANSPORT_DIRECT_LIVEKIT) {
+        if (!leaving_room && reason != LIVEKIT_FAILURE_REASON_NONE &&
+            p2_transport.active == P2_TRANSPORT_DIRECT_LIVEKIT) {
             p2_transport_fallback(&p2_transport, P2_TRANSPORT_REASON_CONNECT_FAILED);
+            log_p2_transport("disconnect_failed");
         }
     }
 }
@@ -171,11 +174,22 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     accepted_signal.room = accepted_room;
     accepted_signal.received_at_ms = signal.received_at_ms;
     accepted_ready = true;
+    if (p2_transport.active == P2_TRANSPORT_DIRECT_LIVEKIT &&
+        !p2_transport_apply_ready(&p2_transport, session_id, wake_id, room)) {
+        livekit_rpc_return_error("READY_NOT_ACCEPTED");
+        return;
+    }
     strlcpy(trace_id, request_trace_id, sizeof(trace_id));
     p1_media_set_live();
-    p2_transport_apply_ready(&p2_transport, session_id, wake_id, room);
     log_p2_transport("ready");
     livekit_rpc_return_ok(NULL);
+}
+
+void handle_ready_timeout(void)
+{
+    if (p2_transport_apply_ready_timeout(&p2_transport)) {
+        log_p2_transport("ready_timeout");
+    }
 }
 
 void join_room(void)
@@ -258,6 +272,7 @@ void leave_room(void)
         ESP_LOGE(TAG, "Room not created");
         return;
     }
+    leaving_room = true;
     p1_media_set_silent();
     accepted_ready = false;
     trace_id[0] = '\0';
@@ -271,4 +286,5 @@ void leave_room(void)
         return;
     }
     room_handle = NULL;
+    leaving_room = false;
 }

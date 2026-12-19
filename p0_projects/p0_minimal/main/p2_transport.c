@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -114,6 +115,14 @@ bool p2_transport_apply_hangup(p2_transport_state_t *state)
     state->ready_seen = false;
     state->capturer = P2_CAPTURER_SILENT;
     return true;
+}
+
+bool p2_transport_apply_ready_timeout(p2_transport_state_t *state)
+{
+    if (state == NULL) {
+        return false;
+    }
+    return p2_transport_fallback(state, P2_TRANSPORT_REASON_READY_TIMEOUT);
 }
 
 const char *p2_transport_name(p2_transport_type_t type)
