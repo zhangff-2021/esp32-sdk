@@ -1,5 +1,12 @@
 menu "LiveKit Example"
 
+    config LK_P2_USE_DIRECT_LIVEKIT
+        bool "Use Direct LiveKit transport (P2 PoC)"
+        default n
+        help
+            Enable the P2 Direct LiveKit transport adapter. Keep disabled by
+            default so gateway remains the rollback/production path.
+
     config LK_EXAMPLE_CODEC_BOARD_TYPE
         string "Codec board type"
         default "DUMMY_CODEC_BOARD"

@@ -9,6 +9,7 @@
 #include "board.h"
 #include "example.h"
 #include "p1_ready.h"
+#include "p2_transport.h"
 
 #if __has_include("token_local.h")
 #include "token_local.h"
@@ -29,6 +30,7 @@ static char accepted_ready_wake_id[64];
 static char accepted_room[128];
 static char allowed_ready_caller[128] = "agent-frontdesk";
 static char trace_id[128] = "trace-unknown";
+static p2_transport_state_t p2_transport;
 
 void log_memory_info(const char *stage)
 {
@@ -55,7 +57,22 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
     if (state == LIVEKIT_CONNECTION_STATE_DISCONNECTED) {
         accepted_ready = false;
         p1_media_set_silent();
+        if (p2_transport.active == P2_TRANSPORT_DIRECT_LIVEKIT) {
+            p2_transport_fallback(&p2_transport, P2_TRANSPORT_REASON_CONNECT_FAILED);
+        }
     }
+}
+
+static void log_p2_transport(const char *stage)
+{
+    ESP_LOGI(TAG,
+             "[P2] transport %s active=%s configured=%s fallback_reason=%s room_kept=%d capturer=%s",
+             stage,
+             p2_transport_name(p2_transport.active),
+             p2_transport_name(p2_transport.configured),
+             p2_transport_fallback_reason_name(p2_transport.fallback_reason),
+             p2_transport.room_kept ? 1 : 0,
+             p2_capturer_state_name(p2_transport.capturer));
 }
 
 static bool copy_json_string(const cJSON *object, const char *key, char *out, size_t out_size)
@@ -156,6 +173,8 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     accepted_ready = true;
     strlcpy(trace_id, request_trace_id, sizeof(trace_id));
     p1_media_set_live();
+    p2_transport_apply_ready(&p2_transport, session_id, wake_id, room);
+    log_p2_transport("ready");
     livekit_rpc_return_ok(NULL);
 }
 
@@ -165,6 +184,14 @@ void join_room(void)
         ESP_LOGE(TAG, "Room already created");
         return;
     }
+
+#ifdef CONFIG_LK_P2_USE_DIRECT_LIVEKIT
+    p2_transport_state_init(&p2_transport, P2_TRANSPORT_DIRECT_LIVEKIT, 0);
+#else
+    p2_transport_state_init(&p2_transport, P2_TRANSPORT_GATEWAY, 0);
+#endif
+    p2_transport_session_init(&p2_transport, current_session_id, current_wake_id, current_room);
+    log_p2_transport("configured");
 
     livekit_room_options_t room_options = {
         .publish = {
@@ -184,6 +211,8 @@ void join_room(void)
     };
     if (livekit_room_create(&room_handle, &room_options) != LIVEKIT_ERR_NONE) {
         ESP_LOGE(TAG, "Failed to create room");
+        p2_transport_fallback(&p2_transport, P2_TRANSPORT_REASON_CONNECT_FAILED);
+        log_p2_transport("create_failed");
         return;
     }
     livekit_room_rpc_register(room_handle, "agent_ready", on_agent_ready);
@@ -199,6 +228,8 @@ void join_room(void)
     };
     if (!livekit_sandbox_generate(&gen_options, &res)) {
         ESP_LOGE(TAG, "Failed to generate sandbox token");
+        p2_transport_fallback(&p2_transport, P2_TRANSPORT_REASON_TOKEN_FAILED);
+        log_p2_transport("token_failed");
         return;
     }
     connect_res = livekit_room_connect(room_handle, res.server_url, res.token);
@@ -216,6 +247,8 @@ void join_room(void)
 
     if (connect_res != LIVEKIT_ERR_NONE) {
         ESP_LOGE(TAG, "Failed to connect to room");
+        p2_transport_fallback(&p2_transport, P2_TRANSPORT_REASON_CONNECT_FAILED);
+        log_p2_transport("connect_failed");
     }
 }
 
@@ -228,6 +261,8 @@ void leave_room(void)
     p1_media_set_silent();
     accepted_ready = false;
     trace_id[0] = '\0';
+    p2_transport_apply_hangup(&p2_transport);
+    log_p2_transport("hangup");
     if (livekit_room_close(room_handle) != LIVEKIT_ERR_NONE) {
         ESP_LOGE(TAG, "Failed to leave room");
     }

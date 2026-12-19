@@ -9,6 +9,8 @@ MAIN = ROOT / "main"
 HEADER = MAIN / "p2_transport.h"
 SOURCE = MAIN / "p2_transport.c"
 CMAKE = MAIN / "CMakeLists.txt"
+EXAMPLE = MAIN / "example.c"
+KCONFIG = MAIN / "Kconfig.projbuild"
 
 
 class P2TransportContractTest(unittest.TestCase):
@@ -17,6 +19,8 @@ class P2TransportContractTest(unittest.TestCase):
         cls.header = HEADER.read_text(encoding="utf-8")
         cls.source = SOURCE.read_text(encoding="utf-8")
         cls.cmake = CMAKE.read_text(encoding="utf-8")
+        cls.example = EXAMPLE.read_text(encoding="utf-8")
+        cls.kconfig = KCONFIG.read_text(encoding="utf-8")
 
     def test_transport_skeleton_is_registered_for_build(self):
         self.assertIn("p2_transport.c", self.cmake)
@@ -63,6 +67,30 @@ class P2TransportContractTest(unittest.TestCase):
     def test_fallback_keeps_room_for_gateway_switch(self):
         self.assertIn("state->active = P2_TRANSPORT_GATEWAY", self.source)
         self.assertIn("state->room_kept = true", self.source)
+
+    def test_feature_flag_defaults_to_gateway_for_rollback(self):
+        self.assertIn("config LK_P2_USE_DIRECT_LIVEKIT", self.kconfig)
+        self.assertIn("default n", self.kconfig)
+        self.assertIn("CONFIG_LK_P2_USE_DIRECT_LIVEKIT", self.example)
+
+    def test_example_wires_transport_lifecycle(self):
+        for text in (
+            '#include "p2_transport.h"',
+            "p2_transport_state_init(&p2_transport",
+            "p2_transport_session_init(&p2_transport",
+            "p2_transport_apply_ready(&p2_transport",
+            "p2_transport_apply_hangup(&p2_transport",
+            "p2_transport_fallback(&p2_transport",
+        ):
+            self.assertIn(text, self.example)
+
+    def test_example_logs_transport_state_transitions(self):
+        self.assertIn('"[P2] transport %s active=%s configured=%s fallback_reason=%s room_kept=%d capturer=%s"', self.example)
+        self.assertIn('log_p2_transport("configured")', self.example)
+        self.assertIn('log_p2_transport("ready")', self.example)
+        self.assertIn('log_p2_transport("hangup")', self.example)
+        self.assertIn("fallback_reason=%s", self.example)
+        self.assertIn("capturer=%s", self.example)
 
 
 if __name__ == "__main__":
