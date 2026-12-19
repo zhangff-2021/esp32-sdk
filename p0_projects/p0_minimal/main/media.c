@@ -8,6 +8,7 @@
 #include "esp_capture_sink.h"
 
 #include <string.h>
+#include <stdio.h>
 
 #include "media.h"
 #include "afe_wake.h"
@@ -26,6 +27,7 @@ typedef struct {
     esp_capture_audio_src_if_t base;
     esp_capture_sink_handle_t capturer_handle;
     volatile p1_capture_state_t state;
+    uint32_t silent_frames;
 } capture_system_t;
 
 typedef struct {
@@ -88,6 +90,11 @@ static esp_capture_err_t p1_source_read_frame(esp_capture_audio_src_if_t *src,
     capture_system_t *system = (capture_system_t *)src;
     if (system->state != P1_STATE_LIVE) {
         memset(frame->data, 0, frame->size);
+        system->silent_frames++;
+        if ((system->silent_frames % 500) == 0) {
+            ESP_LOGI(TAG, "[P2] silent hot track frames=%u bytes_per_frame=%u",
+                     (unsigned)system->silent_frames, (unsigned)frame->size);
+        }
         return ESP_CAPTURE_ERR_OK;
     }
     int samples = afe_wake_read_pcm((int16_t *)frame->data, frame->size / sizeof(int16_t), 60);
@@ -180,12 +187,18 @@ esp_capture_handle_t media_get_capturer(void)
 
 void p1_media_set_live(void)
 {
+    if (capturer_system.state == P1_STATE_LIVE) {
+        return;
+    }
     capturer_system.state = P1_STATE_LIVE;
     ESP_LOGI(TAG, "[P1] capturer state SILENT -> LIVE");
 }
 
 void p1_media_set_silent(void)
 {
+    if (capturer_system.state == P1_STATE_SILENT) {
+        return;
+    }
     capturer_system.state = P1_STATE_SILENT;
     ESP_LOGI(TAG, "[P1] capturer state -> SILENT");
 }

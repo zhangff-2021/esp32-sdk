@@ -339,6 +339,7 @@ signal_handle_t signal_init(const signal_options_t *options)
     // URL will be set on connect
     static esp_websocket_client_config_t ws_config = {
         .buffer_size = SIGNAL_WS_BUFFER_SIZE,
+        .task_stack = 16 * 1024,
         .disable_pingpong_discon = true,
         .network_timeout_ms = SIGNAL_WS_NETWORK_TIMEOUT_MS,
         .disable_auto_reconnect = true,

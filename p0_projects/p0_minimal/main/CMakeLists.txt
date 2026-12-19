@@ -1,2 +1,2 @@
-idf_component_register(SRCS "main.c" "example.c" "board.c" "media.c" "audio_smoke.c" "afe_wake.c" "p1_ready.c" "p2_transport.c"
+idf_component_register(SRCS "main.c" "example.c" "board.c" "media.c" "audio_smoke.c" "afe_wake.c" "p1_ready.c" "p2_transport.c" "p2_media_config.c" "p2_handshake.c" "p2_session_grant.c"
                        INCLUDE_DIRS ".")

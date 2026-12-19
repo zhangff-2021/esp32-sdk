@@ -1,0 +1,241 @@
+#include "p2_media_config.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "cJSON.h"
+#include "esp_log.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+#if __has_include("p2_media_local_config.h")
+#include "p2_media_local_config.h"
+#endif
+
+#if __has_include("p2_device_local_config.h")
+#include "p2_device_local_config.h"
+#endif
+
+#ifndef P2_DEVICE_ID
+#define P2_DEVICE_ID ""
+#endif
+
+static const char *TAG = "p2_media_config";
+#define P2_NVS_NAMESPACE "p2_media"
+#define P2_NVS_KEY "config"
+
+static p2_media_config_t s_cache;
+static bool s_cache_loaded;
+
+static bool copy_string(const cJSON *root, const char *key, char *out, size_t out_size)
+{
+    const cJSON *value = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!cJSON_IsString(value) || value->valuestring == NULL ||
+        value->valuestring[0] == '\0' || strlen(value->valuestring) >= out_size) {
+        return false;
+    }
+    strcpy(out, value->valuestring);
+    return true;
+}
+
+bool p2_media_config_parse(const char *json, size_t length,
+                           const char *expected_device_id,
+                           p2_media_config_t *output)
+{
+    if (json == NULL || expected_device_id == NULL || output == NULL) {
+        return false;
+    }
+    cJSON *root = cJSON_ParseWithLength(json, length);
+    if (root == NULL) {
+        return false;
+    }
+    const cJSON *transport = cJSON_GetObjectItemCaseSensitive(root, "transport");
+    const cJSON *media = cJSON_GetObjectItemCaseSensitive(root, "media");
+    if (!cJSON_IsObject(transport) || !cJSON_IsObject(media)) {
+        cJSON_Delete(root);
+        return false;
+    }
+    char mode[16];
+    char impl[16];
+    char audio_track[32];
+    char capturer_mode[32];
+    p2_media_config_t parsed;
+    memset(&parsed, 0, sizeof(parsed));
+    const cJSON *expires_in = cJSON_GetObjectItemCaseSensitive(media, "expires_in");
+    bool ok = copy_string(transport, "mode", mode, sizeof(mode)) &&
+              copy_string(transport, "impl", impl, sizeof(impl)) &&
+              strcmp(mode, "direct") == 0 && strcmp(impl, "sdk") == 0 &&
+              copy_string(media, "endpoint", parsed.endpoint, sizeof(parsed.endpoint)) &&
+              copy_string(media, "room", parsed.room, sizeof(parsed.room)) &&
+              copy_string(media, "identity", parsed.identity, sizeof(parsed.identity)) &&
+              copy_string(media, "token", parsed.token, sizeof(parsed.token)) &&
+              copy_string(media, "audio_track", audio_track, sizeof(audio_track)) &&
+              copy_string(media, "capturer_mode", capturer_mode, sizeof(capturer_mode)) &&
+              strcmp(audio_track, "mic") == 0 && strcmp(capturer_mode, "SILENT") == 0 &&
+              cJSON_IsNumber(expires_in) && expires_in->valueint > 0;
+    if (ok) {
+        strlcpy(parsed.device_id, expected_device_id, sizeof(parsed.device_id));
+        parsed.expires_in = (uint32_t)expires_in->valueint;
+        parsed.acquired_at_sec = 0;
+        parsed.schema_version = P2_MEDIA_SCHEMA_VERSION;
+        *output = parsed;
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+p2_media_config_status_t p2_media_config_validate(const p2_media_config_t *config,
+                                                  const char *expected_device_id,
+                                                  uint32_t now_sec)
+{
+    if (config == NULL || expected_device_id == NULL ||
+        config->token[0] == '\0' || config->room[0] == '\0' ||
+        config->identity[0] == '\0' || config->endpoint[0] == '\0') {
+        return P2_MEDIA_CONFIG_INVALID;
+    }
+    if (config->schema_version != P2_MEDIA_SCHEMA_VERSION ||
+        strcmp(config->device_id, expected_device_id) != 0) {
+        return P2_MEDIA_CONFIG_INVALID;
+    }
+    uint32_t remaining = p2_media_config_remaining_sec(config, now_sec);
+    if (config->expires_in == 0 || remaining == 0) {
+        return P2_MEDIA_CONFIG_EXPIRED;
+    }
+    if (remaining > P2_MEDIA_CACHE_HARD_LIMIT_SEC) {
+        return P2_MEDIA_CONFIG_INVALID;
+    }
+    if (remaining <= P2_MEDIA_CACHE_TTL_SEC) {
+        return P2_MEDIA_CONFIG_REFRESH_DUE;
+    }
+    return P2_MEDIA_CONFIG_OK;
+}
+
+uint32_t p2_media_config_remaining_sec(const p2_media_config_t *config, uint32_t now_sec)
+{
+    if (config == NULL || config->expires_in == 0) {
+        return 0;
+    }
+    uint32_t elapsed = now_sec >= config->acquired_at_sec
+                           ? now_sec - config->acquired_at_sec
+                           : 0;
+    return elapsed >= config->expires_in ? 0 : config->expires_in - elapsed;
+}
+
+bool p2_media_config_cache_save(const p2_media_config_t *config)
+{
+    if (config == NULL) {
+        return false;
+    }
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(P2_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nvs open failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    err = nvs_set_blob(handle, P2_NVS_KEY, config, sizeof(*config));
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nvs save failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    s_cache = *config;
+    s_cache_loaded = true;
+    return true;
+}
+
+bool p2_media_config_cache_load(p2_media_config_t *output)
+{
+    if (output == NULL) {
+        return false;
+    }
+    if (s_cache_loaded) {
+        *output = s_cache;
+        return true;
+    }
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(P2_NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err != ESP_OK) {
+        return false;
+    }
+    size_t length = sizeof(*output);
+    memset(output, 0, length);
+    err = nvs_get_blob(handle, P2_NVS_KEY, output, &length);
+    nvs_close(handle);
+    if (err != ESP_OK || length != sizeof(*output)) {
+        return false;
+    }
+    s_cache = *output;
+    s_cache_loaded = true;
+    return true;
+}
+
+bool p2_media_config_use_static(p2_media_config_t *output)
+{
+#if defined(P2_MEDIA_STATIC_ENDPOINT)
+#define P2_MEDIA_CFG_ENDPOINT P2_MEDIA_STATIC_ENDPOINT
+#define P2_MEDIA_CFG_ROOM P2_MEDIA_STATIC_ROOM
+#define P2_MEDIA_CFG_IDENTITY P2_MEDIA_STATIC_IDENTITY
+#define P2_MEDIA_CFG_TOKEN P2_MEDIA_STATIC_TOKEN
+#define P2_MEDIA_CFG_EXPIRES_IN P2_MEDIA_STATIC_EXPIRES_IN
+#elif defined(P2_MEDIA_ENDPOINT)
+#define P2_MEDIA_CFG_ENDPOINT P2_MEDIA_ENDPOINT
+#define P2_MEDIA_CFG_ROOM P2_MEDIA_ROOM
+#define P2_MEDIA_CFG_IDENTITY P2_MEDIA_IDENTITY
+#define P2_MEDIA_CFG_TOKEN P2_MEDIA_TOKEN
+#define P2_MEDIA_CFG_EXPIRES_IN P2_MEDIA_EXPIRES_IN
+#endif
+
+#if defined(P2_MEDIA_CFG_ENDPOINT) && defined(P2_MEDIA_CFG_ROOM) && \
+    defined(P2_MEDIA_CFG_IDENTITY) && defined(P2_MEDIA_CFG_TOKEN)
+    if (output == NULL) {
+        return false;
+    }
+    memset(output, 0, sizeof(*output));
+    strlcpy(output->device_id, P2_DEVICE_ID, sizeof(output->device_id));
+    strlcpy(output->endpoint, P2_MEDIA_CFG_ENDPOINT, sizeof(output->endpoint));
+    strlcpy(output->room, P2_MEDIA_CFG_ROOM, sizeof(output->room));
+    strlcpy(output->identity, P2_MEDIA_CFG_IDENTITY, sizeof(output->identity));
+    strlcpy(output->token, P2_MEDIA_CFG_TOKEN, sizeof(output->token));
+#if defined(P2_MEDIA_CFG_EXPIRES_IN)
+    output->expires_in = P2_MEDIA_CFG_EXPIRES_IN;
+#else
+    output->expires_in = P2_MEDIA_CACHE_TTL_SEC;
+#endif
+    output->acquired_at_sec = (uint32_t)time(NULL);
+    output->schema_version = P2_MEDIA_SCHEMA_VERSION;
+    return true;
+#else
+    (void)output;
+    return false;
+#endif
+}
+
+void p2_media_config_cache_clear(void)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(P2_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return;
+    }
+    nvs_erase_key(handle, P2_NVS_KEY);
+    nvs_commit(handle);
+    nvs_close(handle);
+    memset(&s_cache, 0, sizeof(s_cache));
+    s_cache_loaded = false;
+}
+
+const char *p2_media_config_status_name(p2_media_config_status_t status)
+{
+    switch (status) {
+        case P2_MEDIA_CONFIG_OK: return "OK";
+        case P2_MEDIA_CONFIG_MISSING: return "MISSING";
+        case P2_MEDIA_CONFIG_INVALID: return "INVALID";
+        case P2_MEDIA_CONFIG_EXPIRED: return "EXPIRED";
+        case P2_MEDIA_CONFIG_REFRESH_DUE: return "REFRESH_DUE";
+        default: return "UNKNOWN";
+    }
+}

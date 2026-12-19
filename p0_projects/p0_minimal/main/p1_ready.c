@@ -20,6 +20,12 @@ static const char *p1_ready_reason_str(p1_ready_reason_t reason)
         return "STALE_READY";
     case P1_READY_REASON_UNAUTHORIZED:
         return "UNAUTHORIZED";
+    case P1_READY_REASON_NO_ACTIVE_WAKE:
+        return "NO_ACTIVE_WAKE";
+    case P1_READY_REASON_SESSION_BUSY:
+        return "SESSION_BUSY";
+    case P1_READY_REASON_BAD_GRANT:
+        return "BAD_GRANT";
     default:
         return "UNKNOWN";
     }

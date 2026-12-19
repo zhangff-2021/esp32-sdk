@@ -35,6 +35,11 @@ static TaskHandle_t s_fetch_task;
 static volatile bool s_running;
 static afe_wake_cb_t s_wake_cb;
 static int64_t s_last_wake_us;
+static volatile uint32_t s_feed_frames;
+static volatile uint32_t s_fetch_frames;
+static int64_t s_stats_us;
+static volatile int16_t s_mic_peak;
+static volatile int16_t s_ref_peak;
 
 static void feed_task(void *arg)
 {
@@ -69,6 +74,17 @@ static void feed_task(void *arg)
     while (s_running) {
         err = esp_codec_dev_read(record, buffer, input_bytes);
         if (err == ESP_OK) {
+            s_feed_frames++;
+            for (int sample_index = 0; sample_index < s_feed_chunksize; ++sample_index) {
+                int16_t mic_sample = buffer[2 * sample_index];
+                int16_t ref_sample = buffer[2 * sample_index + 1];
+                if (abs(mic_sample) > s_mic_peak) {
+                    s_mic_peak = abs(mic_sample);
+                }
+                if (abs(ref_sample) > s_ref_peak) {
+                    s_ref_peak = abs(ref_sample);
+                }
+            }
             s_afe_iface->feed(s_afe_data, buffer);
             vTaskDelay(1);
         } else {
@@ -112,6 +128,17 @@ static void fetch_task(void *arg)
 
     while (s_running) {
         afe_fetch_result_t *res = s_afe_iface->fetch(s_afe_data);
+        s_fetch_frames++;
+        if (esp_timer_get_time() - s_stats_us >= 5000000) {
+            ESP_LOGW(TAG, "AFE stats: fetch=%u feed=%u mic_peak=%d ref_peak=%d",
+                     (unsigned)s_fetch_frames, (unsigned)s_feed_frames,
+                     (int)s_mic_peak, (int)s_ref_peak);
+            s_fetch_frames = 0;
+            s_feed_frames = 0;
+            s_mic_peak = 0;
+            s_ref_peak = 0;
+            s_stats_us = esp_timer_get_time();
+        }
         if (res == NULL || res->ret_value != ESP_OK) {
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
@@ -155,6 +182,10 @@ esp_err_t afe_wake_init(void)
         ESP_LOGE(TAG, "afe_config_init failed");
         return ESP_FAIL;
     }
+    cfg->aec_init = true;
+    cfg->aec_mode = AEC_MODE_FD_LOW_COST;
+    cfg->aec_filter_length = 4;
+    cfg->output_playback_channel = false;
     ESP_LOGI(TAG, "WakeNet model: %s", cfg->wakenet_model_name != NULL ? cfg->wakenet_model_name : "(none)");
     s_afe_iface = esp_afe_handle_from_config(cfg);
     if (s_afe_iface == NULL) {
@@ -192,6 +223,7 @@ esp_err_t afe_wake_init(void)
     }
 
     s_running = true;
+    s_stats_us = esp_timer_get_time();
     if (xTaskCreatePinnedToCore(feed_task, "afe_feed", AFE_WAKE_FEED_STACK, NULL, 5, &s_feed_task, 0) != pdPASS ||
         xTaskCreatePinnedToCore(fetch_task, "afe_fetch", AFE_WAKE_FETCH_STACK, NULL, 5, &s_fetch_task, 1) != pdPASS) {
         ESP_LOGE(TAG, "task creation failed");

@@ -1,8 +1,11 @@
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "cJSON.h"
 #include "livekit.h"
 #include "livekit_sandbox.h"
@@ -11,30 +14,62 @@
 #include "example.h"
 #include "p1_ready.h"
 #include "p2_transport.h"
+#include "p2_media_config.h"
+#include "p2_handshake.h"
+#include "p2_session_grant.h"
+
+#if __has_include("p2_media_local_config.h")
+#include "p2_media_local_config.h"
+#define P2_MEDIA_STATIC_ENDPOINT P2_MEDIA_ENDPOINT
+#define P2_MEDIA_STATIC_ROOM P2_MEDIA_ROOM
+#define P2_MEDIA_STATIC_IDENTITY P2_MEDIA_IDENTITY
+#define P2_MEDIA_STATIC_TOKEN P2_MEDIA_TOKEN
+#endif
 
 #if __has_include("token_local.h")
 #include "token_local.h"
 #endif
 
+#ifndef P2_DEVICE_ID
+#define P2_DEVICE_ID "dev_wjkwwcgc1bm1"
+#endif
+
+#ifndef P2_ALLOWED_READY_CALLER
+#define P2_ALLOWED_READY_CALLER "agent-frontdesk"
+#endif
+
+#define P2_READY_TIMEOUT_MS 15000U
+
 static const char *TAG = "livekit_example";
+static const char *allowed_ready_caller = P2_ALLOWED_READY_CALLER;
+static const char *allowed_grant_caller = "platform";
 
 static livekit_room_handle_t room_handle;
-static char current_session_id[64] = "S-1";
-static char current_wake_id[64] = "W-1";
+static char current_wake_id[64] = "";
+#ifdef P2_MEDIA_ROOM
+static char current_room[128] = P2_MEDIA_ROOM;
+#else
 static char current_room[128] = "room-a";
-static uint32_t current_wake_ms;
+#endif
 static uint32_t current_wake_ts_ms;
+static p2_media_config_t media_config;
+static p2_session_grant_t session_grant;
+static p2_session_grant_t pending_grant;
 static bool accepted_ready;
+static bool wake_armed;
 static bool leaving_room;
 static p1_ready_signal_t accepted_signal;
 static char accepted_ready_session_id[64];
 static char accepted_ready_wake_id[64];
 static char accepted_room[128];
-static char allowed_ready_caller[128] = "agent-frontdesk";
-static char trace_id[128] = "trace-unknown";
 static p2_transport_state_t p2_transport;
+static uint32_t ready_deadline_ms;
 
 static void log_p2_transport(const char *stage);
+static void clear_session_locals(void);
+static void commit_session_end(const char *stage);
+static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *ctx);
+static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx);
 
 void log_memory_info(const char *stage)
 {
@@ -47,10 +82,36 @@ void log_memory_info(const char *stage)
              (unsigned)psram_free, (unsigned)psram_largest);
 }
 
+void logMemoryAndStacks(const char *stage)
+{
+    UBaseType_t main_watermark = 0;
+    UBaseType_t afeed_watermark = 0;
+    UBaseType_t afetch_watermark = 0;
+    TaskHandle_t main_handle = xTaskGetHandle("main");
+    TaskHandle_t afeed_handle = xTaskGetHandle("afe_feed");
+    TaskHandle_t afetch_handle = xTaskGetHandle("afe_fetch");
+    if (main_handle != NULL) {
+        main_watermark = uxTaskGetStackHighWaterMark(main_handle);
+    }
+    if (afeed_handle != NULL) {
+        afeed_watermark = uxTaskGetStackHighWaterMark(afeed_handle);
+    }
+    if (afetch_handle != NULL) {
+        afetch_watermark = uxTaskGetStackHighWaterMark(afetch_handle);
+    }
+    size_t internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_LOGI(TAG, "[MEM] %s internal_free=%u psram_free=%u stack_main=%u stack_afe_feed=%u stack_afe_fetch=%u",
+             stage, (unsigned)internal_free, (unsigned)psram_free,
+             (unsigned)main_watermark, (unsigned)afeed_watermark, (unsigned)afetch_watermark);
+}
+
 static void on_state_changed(livekit_connection_state_t state, void *ctx)
 {
+    (void)ctx;
     ESP_LOGI(TAG, "Room state changed: %s", livekit_connection_state_str(state));
     if (state == LIVEKIT_CONNECTION_STATE_CONNECTED) {
+        p2_transport_mark_room_connected(&p2_transport);
         log_memory_info("connected");
     }
 
@@ -59,8 +120,8 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
         ESP_LOGE(TAG, "Failure reason: %s", livekit_failure_reason_str(reason));
     }
     if (state == LIVEKIT_CONNECTION_STATE_DISCONNECTED) {
-        accepted_ready = false;
-        p1_media_set_silent();
+        p2_transport_mark_room_disconnected(&p2_transport);
+        commit_session_end("disconnected");
         if (!leaving_room && reason != LIVEKIT_FAILURE_REASON_NONE &&
             p2_transport.active == P2_TRANSPORT_DIRECT_LIVEKIT) {
             p2_transport_fallback(&p2_transport, P2_TRANSPORT_REASON_CONNECT_FAILED);
@@ -72,17 +133,18 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
 static void log_p2_transport(const char *stage)
 {
     ESP_LOGI(TAG,
-             "[P2] transport %s active=%s configured=%s fallback_reason=%s room_kept=%d capturer=%s session_id=%s wake_id=%s room=%s trace_id=%s",
+             "[P2] transport %s active=%s configured=%s call_state=%s fallback_reason=%s room_kept=%d capturer=%s session_id=%s wake_id=%s room=%s trace_id=%s",
              stage,
              p2_transport_name(p2_transport.active),
              p2_transport_name(p2_transport.configured),
+             p2_call_state_name(p2_transport.call_state),
              p2_transport_fallback_reason_name(p2_transport.fallback_reason),
              p2_transport.room_kept ? 1 : 0,
              p2_capturer_state_name(p2_transport.capturer),
-             current_session_id,
+             session_grant.session_id,
              current_wake_id,
              current_room,
-             trace_id);
+             session_grant.trace_id);
 }
 
 static bool copy_json_string(const cJSON *object, const char *key, char *out, size_t out_size)
@@ -95,32 +157,101 @@ static bool copy_json_string(const cJSON *object, const char *key, char *out, si
     return true;
 }
 
+static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *ctx)
+{
+    (void)ctx;
+    if (invocation == NULL || invocation->caller_identity == NULL ||
+        strcmp(invocation->caller_identity, allowed_grant_caller) != 0) {
+        livekit_rpc_return_error("UNAUTHORIZED_GRANT_CALLER");
+        return;
+    }
+    const char *payload = invocation != NULL ? invocation->payload : NULL;
+    if (payload == NULL) {
+        livekit_rpc_return_error("Missing grant payload");
+        return;
+    }
+    cJSON *root = cJSON_Parse(payload);
+    if (root == NULL) {
+        livekit_rpc_return_error("Invalid grant JSON");
+        return;
+    }
+    p2_session_grant_t candidate;
+    p2_session_grant_clear(&candidate);
+    bool parsed = copy_json_string(root, "device_id", candidate.device_id, sizeof(candidate.device_id)) &&
+                  copy_json_string(root, "wake_id", candidate.wake_id, sizeof(candidate.wake_id)) &&
+                  copy_json_string(root, "session_id", candidate.session_id, sizeof(candidate.session_id)) &&
+                  copy_json_string(root, "dispatch_id", candidate.dispatch_id, sizeof(candidate.dispatch_id)) &&
+                  copy_json_string(root, "room", candidate.room, sizeof(candidate.room)) &&
+                  copy_json_string(root, "identity", candidate.identity, sizeof(candidate.identity)) &&
+                  copy_json_string(root, "trace_id", candidate.trace_id, sizeof(candidate.trace_id));
+    const cJSON *expires_at = cJSON_GetObjectItemCaseSensitive(root, "expires_at");
+    if (!cJSON_IsNumber(expires_at)) {
+        parsed = false;
+    } else {
+        candidate.expires_at = (uint32_t)expires_at->valueint;
+    }
+    cJSON_Delete(root);
+    if (!parsed) {
+        livekit_rpc_return_error("Invalid session grant");
+        return;
+    }
+
+    uint32_t now_ms = (uint32_t)esp_log_timestamp();
+    p2_session_grant_reason_t reason = p2_session_grant_apply(&pending_grant, &candidate,
+                                                               P2_DEVICE_ID, current_wake_id,
+                                                               current_room, media_config.identity,
+                                                               now_ms);
+    if (reason != P2_SESSION_GRANT_REASON_OK) {
+        ESP_LOGE(TAG, "[P2] session grant rejected reason=%s trace_id=%s",
+                 p2_session_grant_reason_name(reason), candidate.trace_id);
+        livekit_rpc_return_error((char *)p2_session_grant_reason_name(reason));
+        return;
+    }
+    bool accepted = p2_transport_apply_session_grant(&p2_transport,
+                                                     candidate.session_id,
+                                                     candidate.dispatch_id,
+                                                     candidate.wake_id,
+                                                     candidate.room,
+                                                     candidate.identity,
+                                                     allowed_ready_caller,
+                                                     candidate.trace_id);
+    if (!accepted) {
+        p2_session_grant_clear(&pending_grant);
+        livekit_rpc_return_error("GRANT_NOT_ACCEPTED");
+        return;
+    }
+    session_grant = pending_grant;
+    ready_deadline_ms = now_ms + P2_READY_TIMEOUT_MS;
+    livekit_rpc_return_ok("{\"ok\":true,\"reason\":\"OK\",\"state\":\"WAIT_READY\"}");
+    log_p2_transport("session_grant");
+}
+
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
 {
-    if (invocation->payload == NULL) {
+    (void)ctx;
+    if (!p2_session_grant_is_valid(&session_grant, (uint32_t)esp_log_timestamp())) {
+        livekit_rpc_return_error("NO_SESSION_GRANT");
+        return;
+    }
+    const char *payload = invocation != NULL ? invocation->payload : NULL;
+    if (payload == NULL) {
         livekit_rpc_return_error("Missing payload");
         return;
     }
-    cJSON *root = cJSON_Parse(invocation->payload);
+    cJSON *root = cJSON_Parse(payload);
     if (root == NULL) {
         livekit_rpc_return_error("Invalid JSON");
         return;
     }
 
-    p1_ready_signal_t signal = {
-        .session_id = current_session_id,
-        .wake_id = current_wake_id,
-        .room = current_room,
-        .received_at_ms = (uint32_t)(esp_log_timestamp())
-    };
-    char session_id[sizeof(current_session_id)];
-    char wake_id[sizeof(current_wake_id)];
-    char room[sizeof(current_room)];
-    char dispatch_id[128];
+    char session_id[sizeof(session_grant.session_id)];
+    char wake_id[sizeof(session_grant.wake_id)];
+    char room[sizeof(session_grant.room)];
+    char dispatch_id[sizeof(session_grant.dispatch_id)];
     char job_id[128];
     char agent_identity[128];
     char model_ready_at[64];
-    char request_trace_id[sizeof(trace_id)];
+    char request_trace_id[sizeof(session_grant.trace_id)];
     bool parsed = copy_json_string(root, "session_id", session_id, sizeof(session_id)) &&
                   copy_json_string(root, "wake_id", wake_id, sizeof(wake_id)) &&
                   copy_json_string(root, "room", room, sizeof(room)) &&
@@ -134,25 +265,35 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
         livekit_rpc_return_error("Invalid ready payload");
         return;
     }
-    signal.session_id = session_id;
-    signal.wake_id = wake_id;
-    signal.room = room;
 
-    p1_session_t session = {
-        .session_id = current_session_id,
-        .wake_id = current_wake_id,
-        .room = current_room,
-        .wake_ms = current_wake_ts_ms
+    p1_ready_signal_t signal = {
+        .session_id = session_id,
+        .wake_id = wake_id,
+        .room = room,
+        .received_at_ms = (uint32_t)esp_log_timestamp()
     };
-    uint32_t now_ms = (uint32_t)esp_log_timestamp();
-    bool valid = p1_ready_accept(&signal, &session, now_ms);
+    p1_session_t session = {
+        .session_id = session_grant.session_id,
+        .wake_id = session_grant.wake_id,
+        .room = session_grant.room,
+        .wake_ms = session_grant.received_at_ms
+    };
+    uint32_t now_ms = signal.received_at_ms;
+    bool fields_match = p2_transport_ready_fields_match(session_id, wake_id, room,
+                                                        dispatch_id, job_id, agent_identity,
+                                                        request_trace_id, &p2_transport.session,
+                                                        allowed_ready_caller);
+    bool valid = fields_match && p1_ready_accept(&signal, &session, now_ms);
     bool duplicate = accepted_ready && p1_ready_is_duplicate(&signal, &accepted_signal);
     bool stale = !valid && signal.received_at_ms > session.wake_ms + p1_ready_window_ms;
-    bool authorized = invocation->caller_identity != NULL &&
-                      strcmp(invocation->caller_identity, allowed_ready_caller) == 0;
+    bool authorized = invocation != NULL && invocation->caller_identity != NULL &&
+                      strcmp(invocation->caller_identity, allowed_ready_caller) == 0 &&
+                      strcmp(agent_identity, allowed_ready_caller) == 0;
     p1_ready_reason_t reason = P1_READY_REASON_OK;
     if (!authorized) {
         reason = P1_READY_REASON_UNAUTHORIZED;
+    } else if (p2_transport.call_state != P2_CALL_STATE_WAIT_READY) {
+        reason = P1_READY_REASON_NO_ACTIVE_WAKE;
     } else if (stale) {
         reason = P1_READY_REASON_STALE_READY;
     } else if (!valid) {
@@ -160,6 +301,7 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     } else if (duplicate) {
         reason = P1_READY_REASON_DUPLICATE_READY;
     }
+
     p1_ready_ack_t ack = p1_ready_build_ack(reason, "SILENT", now_ms, request_trace_id);
     char ack_payload[256];
     snprintf(ack_payload, sizeof(ack_payload),
@@ -169,16 +311,21 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
              ack.ok ? "LIVE" : "SILENT",
              (unsigned)ack.received_at_ms,
              request_trace_id);
-    int64_t delta_ms = (int64_t)signal.received_at_ms - (int64_t)current_wake_ts_ms;
     ESP_LOGI(TAG,
-             "[P1] ready source=%s session_id=%s wake_id=%s room=%s trace_id=%s wake_ts=%u agent_ready_ts=%u delta_ms=%lld valid=%d duplicate=%d stale=%d reason=%s",
+             "[P1] ready source=%s session_id=%s wake_id=%s room=%s dispatch_id=%s job_id=%s agent_identity=%s trace_id=%s reason=%s",
              invocation->caller_identity != NULL ? invocation->caller_identity : "unknown",
-             session_id, wake_id, room, request_trace_id, current_wake_ts_ms,
-             signal.received_at_ms, (long long)delta_ms, valid, duplicate,
-             stale, p1_ready_reason_name(reason));
+             session_id, wake_id, room, dispatch_id, job_id, agent_identity,
+             request_trace_id, p1_ready_reason_name(reason));
 
     if (!ack.ok) {
         livekit_rpc_return_error((char *)p1_ready_reason_name(reason));
+        return;
+    }
+    bool transport_accepted = p2_transport_apply_ready(&p2_transport, session_id, wake_id,
+                                                       room, dispatch_id, job_id,
+                                                       agent_identity, request_trace_id);
+    if (!transport_accepted) {
+        livekit_rpc_return_error("READY_NOT_ACCEPTED");
         return;
     }
 
@@ -190,12 +337,8 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     accepted_signal.room = accepted_room;
     accepted_signal.received_at_ms = signal.received_at_ms;
     accepted_ready = true;
-    if (p2_transport.active == P2_TRANSPORT_DIRECT_LIVEKIT &&
-        !p2_transport_apply_ready(&p2_transport, session_id, wake_id, room)) {
-        livekit_rpc_return_error("READY_NOT_ACCEPTED");
-        return;
-    }
-    strlcpy(trace_id, request_trace_id, sizeof(trace_id));
+    wake_armed = false;
+    ready_deadline_ms = 0;
     p1_media_set_live();
     log_p2_transport("ready");
     livekit_rpc_return_ok(ack_payload);
@@ -203,15 +346,86 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
 
 void handle_ready_timeout(void)
 {
-    if (p2_transport_apply_ready_timeout(&p2_transport)) {
-        log_p2_transport("ready_timeout");
+    uint32_t now_ms = (uint32_t)esp_log_timestamp();
+    if (ready_deadline_ms == 0 || now_ms < ready_deadline_ms) {
+        return;
     }
+    if (!p2_transport_apply_ready_timeout(&p2_transport)) {
+        return;
+    }
+    clear_session_locals();
+    log_p2_transport("ready_timeout");
 }
 
 void handle_wake_detected(int wake_word_index, int wakenet_model_index)
 {
-    ESP_LOGI(TAG, "[P2] wake detected word=%d model=%d (MQTT dispatch not yet wired)",
-             wake_word_index, wakenet_model_index);
+    uint32_t now_ms = (uint32_t)esp_log_timestamp();
+    static uint32_t last_wake_ms;
+    if (now_ms < last_wake_ms + 1000U) {
+        return;
+    }
+    last_wake_ms = now_ms;
+    if (accepted_ready || wake_armed || !p2_transport.room_kept ||
+        p2_transport.call_state != P2_CALL_STATE_IDLE) {
+        ESP_LOGW(TAG, "[P2] wake ignored state=%s accepted_ready=%d",
+                 p2_call_state_name(p2_transport.call_state), accepted_ready ? 1 : 0);
+        return;
+    }
+    snprintf(current_wake_id, sizeof(current_wake_id), "W-%lu", (unsigned long)now_ms);
+    snprintf(session_grant.trace_id, sizeof(session_grant.trace_id), "trace-%lu",
+             (unsigned long)now_ms);
+    current_wake_ts_ms = now_ms;
+    wake_armed = true;
+    if (!p2_transport_begin_wake(&p2_transport, current_wake_id, session_grant.trace_id)) {
+        wake_armed = false;
+        current_wake_id[0] = '\0';
+        return;
+    }
+    ESP_LOGI(TAG,
+             "[P2] wake detected word=%d model=%d wake_id=%s wake_ts=%u trace_id=%s state=WAIT_GRANT",
+             wake_word_index, wakenet_model_index, current_wake_id,
+             current_wake_ts_ms, session_grant.trace_id);
+    logMemoryAndStacks("wake_detected");
+    log_p2_transport("wake_detected");
+}
+
+void p2_monitor_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        handle_ready_timeout();
+        logMemoryAndStacks("periodic");
+    }
+}
+
+static void clear_session_locals(void)
+{
+    accepted_ready = false;
+    wake_armed = false;
+    ready_deadline_ms = 0;
+    current_wake_ts_ms = 0;
+    current_wake_id[0] = '\0';
+    p2_session_grant_clear(&session_grant);
+    p2_session_grant_clear(&pending_grant);
+    accepted_ready_session_id[0] = '\0';
+    accepted_ready_wake_id[0] = '\0';
+    accepted_room[0] = '\0';
+    memset(&accepted_signal, 0, sizeof(accepted_signal));
+}
+
+static void commit_session_end(const char *stage)
+{
+    if (!accepted_ready && p2_transport.call_state == P2_CALL_STATE_IDLE) {
+        return;
+    }
+    leaving_room = true;
+    p1_media_set_silent();
+    clear_session_locals();
+    p2_transport_apply_hangup(&p2_transport);
+    log_p2_transport(stage);
+    logMemoryAndStacks(stage);
+    leaving_room = false;
 }
 
 void join_room(void)
@@ -221,14 +435,38 @@ void join_room(void)
         return;
     }
 
-    current_wake_ts_ms = (uint32_t)esp_log_timestamp();
+    uint32_t now_sec = (uint32_t)time(NULL);
+    bool media_ready = false;
+    if (p2_media_config_cache_load(&media_config)) {
+        p2_media_config_status_t cached = p2_media_config_validate(&media_config, P2_DEVICE_ID, now_sec);
+        ESP_LOGI(TAG, "[P2] media config source=cache status=%s room=%s identity=%s",
+                 p2_media_config_status_name(cached), media_config.room, media_config.identity);
+        media_ready = cached == P2_MEDIA_CONFIG_OK || cached == P2_MEDIA_CONFIG_REFRESH_DUE;
+    }
+    if (!media_ready && p2_handshake_fetch_media(&media_config)) {
+        ESP_LOGI(TAG, "[P2] media config source=handshake room=%s identity=%s",
+                 media_config.room, media_config.identity);
+        media_ready = true;
+    }
+    if (!media_ready && p2_media_config_use_static(&media_config)) {
+        ESP_LOGW(TAG, "[P2] media config source=static-poc-bypass room=%s identity=%s",
+                 media_config.room, media_config.identity);
+        media_ready = true;
+    }
+    if (!media_ready) {
+        ESP_LOGE(TAG, "[P2] media config unavailable");
+        p2_transport_fallback(&p2_transport, P2_TRANSPORT_REASON_TOKEN_FAILED);
+        log_p2_transport("token_failed");
+        return;
+    }
+    strlcpy(current_room, media_config.room, sizeof(current_room));
 
 #ifdef CONFIG_LK_P2_USE_DIRECT_LIVEKIT
-    p2_transport_state_init(&p2_transport, P2_TRANSPORT_DIRECT_LIVEKIT, 0);
+    p2_transport_state_init(&p2_transport, P2_TRANSPORT_DIRECT_LIVEKIT, "trace-boot");
 #else
-    p2_transport_state_init(&p2_transport, P2_TRANSPORT_GATEWAY, 0);
+    p2_transport_state_init(&p2_transport, P2_TRANSPORT_GATEWAY, "trace-boot");
 #endif
-    p2_transport_session_init(&p2_transport, current_session_id, current_wake_id, current_room);
+    p2_session_grant_clear(&session_grant);
     log_p2_transport("configured");
 
     livekit_room_options_t room_options = {
@@ -254,7 +492,8 @@ void join_room(void)
         return;
     }
     livekit_room_rpc_register(room_handle, "agent_ready", on_agent_ready);
-    ESP_LOGI(TAG, "[P1] ready allowed callers=%s", allowed_ready_caller);
+    livekit_room_rpc_register(room_handle, "session_grant", on_session_grant);
+    ESP_LOGI(TAG, "[P2] ready allowed caller=%s", allowed_ready_caller);
 
     livekit_err_t connect_res;
 #ifdef CONFIG_LK_EXAMPLE_USE_SANDBOX
@@ -272,15 +511,10 @@ void join_room(void)
     }
     connect_res = livekit_room_connect(room_handle, res.server_url, res.token);
     livekit_sandbox_res_free(&res);
-#else
-#ifdef LOCAL_LK_TOKEN
+#elif defined(LOCAL_LK_TOKEN)
     connect_res = livekit_room_connect(room_handle, LOCAL_LK_SERVER_URL, LOCAL_LK_TOKEN);
 #else
-    connect_res = livekit_room_connect(
-        room_handle,
-        CONFIG_LK_EXAMPLE_SERVER_URL,
-        CONFIG_LK_EXAMPLE_TOKEN);
-#endif
+    connect_res = livekit_room_connect(room_handle, media_config.endpoint, media_config.token);
 #endif
 
     if (connect_res != LIVEKIT_ERR_NONE) {
@@ -296,19 +530,5 @@ void leave_room(void)
         ESP_LOGE(TAG, "Room not created");
         return;
     }
-    leaving_room = true;
-    p1_media_set_silent();
-    accepted_ready = false;
-    trace_id[0] = '\0';
-    p2_transport_apply_hangup(&p2_transport);
-    log_p2_transport("hangup");
-    if (livekit_room_close(room_handle) != LIVEKIT_ERR_NONE) {
-        ESP_LOGE(TAG, "Failed to leave room");
-    }
-    if (livekit_room_destroy(room_handle) != LIVEKIT_ERR_NONE) {
-        ESP_LOGE(TAG, "Failed to destroy room");
-        return;
-    }
-    room_handle = NULL;
-    leaving_room = false;
+    commit_session_end("hangup");
 }

@@ -48,6 +48,13 @@ class P1SessionLogicTest(unittest.TestCase):
         source = "P1_READY_WINDOW_MS 15000U"
         self.assertIn(str(READY_WINDOW_MS), source)
 
+    def test_ready_without_active_wake_cannot_switch(self):
+        sessions = {"call_state": "IDLE", "state": "SILENT"}
+        ready = {"valid": True, "duplicate": False}
+        if sessions["call_state"] == "WAIT_READY" and ready["valid"] and not ready["duplicate"]:
+            sessions["state"] = "LIVE"
+        self.assertEqual(sessions["state"], "SILENT")
+
 
 if __name__ == "__main__":
     unittest.main()

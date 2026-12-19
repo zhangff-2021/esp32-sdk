@@ -2,7 +2,12 @@
 **/sdkconfig
 **/sdkconfig.old
 **/token_local.h
+**/p2_media_local_config.h
+**/p2_device_local_config.h
 **/build
 **/managed_components
 **/dependencies.lock
 **/dist
+**/tmp/
+**/*_p2_*.log
+**/sdkconfig.bak-clean

@@ -85,7 +85,10 @@ class P1LogicTest(unittest.TestCase):
     def test_example_registers_ready_rpc(self):
         source = EXAMPLE_SOURCE.read_text(encoding="utf-8")
         self.assertIn('livekit_room_rpc_register(room_handle, "agent_ready"', source)
+        self.assertIn('livekit_room_rpc_register(room_handle, "session_grant"', source)
         self.assertIn("p1_ready_is_duplicate", source)
+        self.assertIn("NO_ACTIVE_WAKE", source)
+        self.assertIn("NO_SESSION_GRANT", source)
         self.assertIn("session_id", source)
         self.assertIn("wake_id", source)
         self.assertIn("received_at_ms", source)

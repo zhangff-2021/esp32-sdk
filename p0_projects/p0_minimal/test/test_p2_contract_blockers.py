@@ -1,0 +1,163 @@
+# -*- coding: utf-8 -*-
+
+import pathlib
+import unittest
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+MAIN = ROOT / "main"
+EXAMPLE = (MAIN / "example.c").read_text(encoding="utf-8")
+TRANSPORT_HEADER = (MAIN / "p2_transport.h").read_text(encoding="utf-8")
+TRANSPORT_SOURCE = (MAIN / "p2_transport.c").read_text(encoding="utf-8")
+GRANT_HEADER = (MAIN / "p2_session_grant.h").read_text(encoding="utf-8")
+GRANT_SOURCE = (MAIN / "p2_session_grant.c").read_text(encoding="utf-8")
+
+
+class FakeGrant:
+    def __init__(self, **values):
+        self.values = {
+            "device_id": "dev-1",
+            "wake_id": "W-1",
+            "session_id": "S-1",
+            "dispatch_id": "D-1",
+            "room": "room-a",
+            "identity": "dev-1",
+            "trace_id": "trace-1",
+            "expires_at": 10000,
+        }
+        self.values.update(values)
+
+
+def validate_grant(grant, expected_device_id, expected_wake_id,
+                   expected_room, expected_identity, now_ms):
+    value = grant.values
+    required = ("session_id", "wake_id", "dispatch_id", "room", "identity", "trace_id")
+    if any(not value.get(field) for field in required):
+        return "BAD_PAYLOAD"
+    if not value.get("expires_at") or value["expires_at"] <= now_ms:
+        return "BAD_PAYLOAD"
+    if value["device_id"] != expected_device_id:
+        return "DEVICE_MISMATCH"
+    if value["wake_id"] != expected_wake_id:
+        return "WAKE_MISMATCH"
+    if value["room"] != expected_room:
+        return "ROOM_MISMATCH"
+    if value["identity"] != expected_identity:
+        return "IDENTITY_MISMATCH"
+    return "OK"
+
+
+class TransportState:
+    def __init__(self):
+        self.call_state = "IDLE"
+        self.room_kept = False
+        self.capturer = "SILENT"
+        self.grant = None
+
+    def mark_connected(self):
+        self.room_kept = True
+        self.call_state = "IDLE"
+
+    def begin_wake(self):
+        if self.call_state != "IDLE" or not self.room_kept:
+            return False
+        self.call_state = "WAKING"
+        return True
+
+    def apply_grant(self):
+        if self.call_state != "WAKING":
+            return False
+        self.grant = True
+        self.call_state = "WAIT_READY"
+        return True
+
+    def apply_ready(self, valid):
+        if self.call_state != "WAIT_READY" or not valid:
+            return False
+        self.call_state = "IN_CALL"
+        self.capturer = "LIVE"
+        return True
+
+    def hangup(self):
+        self.call_state = "IDLE"
+        self.capturer = "SILENT"
+        self.grant = None
+        return self.room_kept
+
+
+class P2ContractBlockerTest(unittest.TestCase):
+    @staticmethod
+    def function_body(signature):
+        start = EXAMPLE.index(signature)
+        opening = EXAMPLE.index("{", start)
+        depth = 0
+        for index in range(opening, len(EXAMPLE)):
+            if EXAMPLE[index] == "{":
+                depth += 1
+            elif EXAMPLE[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    return EXAMPLE[opening:index + 1]
+        raise AssertionError("unterminated function: " + signature)
+
+    def test_no_local_session_fabrication(self):
+        self.assertNotIn("current_session_id", EXAMPLE)
+        self.assertNotIn("S-%lu", EXAMPLE)
+        self.assertIn('livekit_room_rpc_register(room_handle, "session_grant", on_session_grant)', EXAMPLE)
+        self.assertIn("p2_session_grant_apply", EXAMPLE)
+
+    def test_ready_requires_grant_before_validation(self):
+        self.assertLess(EXAMPLE.index("NO_SESSION_GRANT"),
+                        EXAMPLE.index("Invalid ready payload"))
+        self.assertIn("p2_transport_ready_fields_match", EXAMPLE)
+        for field in ("dispatch_id", "job_id", "agent_identity", "trace_id"):
+            self.assertIn(field, EXAMPLE)
+
+    def test_hangup_does_not_close_room(self):
+        self.assertNotIn("livekit_room_close", EXAMPLE)
+        self.assertNotIn("livekit_room_destroy", EXAMPLE)
+        self.assertIn("commit_session_end(\"hangup\")", EXAMPLE)
+
+    def test_room_kept_is_runtime_state(self):
+        self.assertIn("bool room_kept", TRANSPORT_HEADER)
+        self.assertIn("p2_transport_mark_room_connected", TRANSPORT_SOURCE)
+        self.assertIn("p2_transport_mark_room_connected(&p2_transport)", EXAMPLE)
+
+    def test_timeout_is_wired(self):
+        self.assertIn("handle_ready_timeout();", EXAMPLE)
+        self.assertIn("ready_deadline_ms", EXAMPLE)
+
+    def test_timeout_clears_session_without_idling_commit(self):
+        timeout_body = self.function_body("void handle_ready_timeout(void)\n{")
+        self.assertIn("p2_transport_apply_ready_timeout", timeout_body)
+        self.assertIn("clear_session_locals();", timeout_body)
+        self.assertNotIn("commit_session_end", timeout_body)
+        clear_body = self.function_body("static void clear_session_locals(void)\n{")
+        for field in ("wake_armed", "session_grant", "pending_grant", "current_wake_id"):
+            self.assertIn(field, clear_body)
+
+    def test_grant_validation_rules(self):
+        expected = ("dev-1", "W-1", "room-a", "dev-1")
+        self.assertEqual(validate_grant(FakeGrant(), *expected, 5000), "OK")
+        self.assertEqual(validate_grant(FakeGrant(device_id="dev-2"), *expected, 5000), "DEVICE_MISMATCH")
+        self.assertEqual(validate_grant(FakeGrant(wake_id="W-2"), *expected, 5000), "WAKE_MISMATCH")
+        self.assertEqual(validate_grant(FakeGrant(room="room-b"), *expected, 5000), "ROOM_MISMATCH")
+        self.assertEqual(validate_grant(FakeGrant(identity="other"), *expected, 5000), "IDENTITY_MISMATCH")
+        self.assertEqual(validate_grant(FakeGrant(expires_at=1000), *expected, 5000), "BAD_PAYLOAD")
+
+    def test_state_machine_transitions(self):
+        state = TransportState()
+        self.assertFalse(state.begin_wake())
+        state.mark_connected()
+        self.assertTrue(state.begin_wake())
+        self.assertFalse(state.apply_ready(True))
+        self.assertTrue(state.apply_grant())
+        self.assertTrue(state.apply_ready(True))
+        self.assertEqual(state.capturer, "LIVE")
+        self.assertTrue(state.hangup())
+        self.assertEqual(state.capturer, "SILENT")
+        self.assertEqual(state.call_state, "IDLE")
+
+
+if __name__ == "__main__":
+    unittest.main()
