@@ -1,0 +1,8 @@
+# IDF
+**/sdkconfig
+**/sdkconfig.old
+**/token_local.h
+**/build
+**/managed_components
+**/dependencies.lock
+**/dist

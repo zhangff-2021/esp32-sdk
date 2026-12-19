@@ -1,0 +1,30 @@
+dependencies:
+  idf: ">=6.1.0,<6.2.0"
+  livekit/livekit:
+    version: "0.3.13"
+    override_path: ../../../components/livekit
+  livekit/sandbox_token:
+    version: ~0.1.0
+    override_path: ../../../components/sandbox_token
+  livekit/example_utils:
+    version: ~0.2.0
+    override_path: ../../../components/example_utils
+  tempotian/codec_board: ~1.0.0
+  espressif/cjson: ^1.7.19
+  espressif/esp-sr: "2.6.0"
+  espressif/esp-dl: "3.3.13"
+  espressif/esp_capture:
+    version: "~0.7"
+    override_path: ../components/espressif__esp_capture
+  espressif/esp_codec_dev:
+    version: "^1.6.2"
+    override_path: ../components/esp_codec_dev
+  espressif/esp_cam_sensor:
+    version: "^2.7.0"
+    override_path: ../components/esp_cam_sensor
+  espressif/esp-dsp:
+    version: "^1.8.2"
+    override_path: ../components/espressif__esp-dsp
+  tempotian/media_lib_sal:
+    version: "^0.9.1"
+    override_path: ../components/tempotian__media_lib_sal

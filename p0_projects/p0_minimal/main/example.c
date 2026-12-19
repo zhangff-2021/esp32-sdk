@@ -1,0 +1,210 @@
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "cJSON.h"
+#include "livekit.h"
+#include "livekit_sandbox.h"
+#include "media.h"
+#include "board.h"
+#include "example.h"
+#include "p1_ready.h"
+
+#if __has_include("token_local.h")
+#include "token_local.h"
+#endif
+
+static const char *TAG = "livekit_example";
+
+static livekit_room_handle_t room_handle;
+static char current_session_id[64] = "S-1";
+static char current_wake_id[64] = "W-1";
+static char current_room[128] = "room-a";
+static uint32_t current_wake_ms;
+static uint32_t current_wake_ts_ms;
+static bool accepted_ready;
+static p1_ready_signal_t accepted_signal;
+static char accepted_ready_session_id[64];
+static char accepted_ready_wake_id[64];
+static char accepted_room[128];
+
+void log_memory_info(const char *stage)
+{
+    size_t internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t internal_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t psram_largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_LOGI(TAG, "[MEM] %s internal_free=%u internal_largest=%u psram_free=%u psram_largest=%u",
+             stage, (unsigned)internal_free, (unsigned)internal_largest,
+             (unsigned)psram_free, (unsigned)psram_largest);
+}
+
+static void on_state_changed(livekit_connection_state_t state, void *ctx)
+{
+    ESP_LOGI(TAG, "Room state changed: %s", livekit_connection_state_str(state));
+    if (state == LIVEKIT_CONNECTION_STATE_CONNECTED) {
+        log_memory_info("connected");
+    }
+
+    livekit_failure_reason_t reason = livekit_room_get_failure_reason(room_handle);
+    if (reason != LIVEKIT_FAILURE_REASON_NONE) {
+        ESP_LOGE(TAG, "Failure reason: %s", livekit_failure_reason_str(reason));
+    }
+    if (state == LIVEKIT_CONNECTION_STATE_DISCONNECTED) {
+        accepted_ready = false;
+        p1_media_set_silent();
+    }
+}
+
+static bool copy_json_string(const cJSON *object, const char *key, char *out, size_t out_size)
+{
+    const cJSON *value = cJSON_GetObjectItemCaseSensitive(object, key);
+    if (!cJSON_IsString(value) || value->valuestring == NULL) {
+        return false;
+    }
+    strlcpy(out, value->valuestring, out_size);
+    return true;
+}
+
+static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
+{
+    if (invocation->payload == NULL) {
+        livekit_rpc_return_error("Missing payload");
+        return;
+    }
+    cJSON *root = cJSON_Parse(invocation->payload);
+    if (root == NULL) {
+        livekit_rpc_return_error("Invalid JSON");
+        return;
+    }
+
+    p1_ready_signal_t signal = {
+        .session_id = current_session_id,
+        .wake_id = current_wake_id,
+        .room = current_room,
+        .received_at_ms = (uint32_t)(esp_log_timestamp())
+    };
+    char session_id[sizeof(current_session_id)];
+    char wake_id[sizeof(current_wake_id)];
+    char room[sizeof(current_room)];
+    bool parsed = copy_json_string(root, "session_id", session_id, sizeof(session_id)) &&
+                  copy_json_string(root, "wake_id", wake_id, sizeof(wake_id)) &&
+                  copy_json_string(root, "room", room, sizeof(room));
+    cJSON_Delete(root);
+    if (!parsed) {
+        livekit_rpc_return_error("Invalid ready payload");
+        return;
+    }
+    signal.session_id = session_id;
+    signal.wake_id = wake_id;
+    signal.room = room;
+
+    p1_session_t session = {
+        .session_id = current_session_id,
+        .wake_id = current_wake_id,
+        .room = current_room,
+        .wake_ms = current_wake_ts_ms
+    };
+    uint32_t now_ms = (uint32_t)esp_log_timestamp();
+    bool valid = p1_ready_accept(&signal, &session, now_ms);
+    bool duplicate = accepted_ready && p1_ready_is_duplicate(&signal, &accepted_signal);
+    int64_t delta_ms = (int64_t)signal.received_at_ms - (int64_t)current_wake_ts_ms;
+    ESP_LOGI(TAG,
+             "[P1] ready source=%s session_id=%s wake_id=%s room=%s wake_ts=%u agent_ready_ts=%u delta_ms=%lld valid=%d duplicate=%d",
+             invocation->caller_identity != NULL ? invocation->caller_identity : "unknown",
+             session_id, wake_id, room, current_wake_ts_ms,
+             signal.received_at_ms, (long long)delta_ms, valid, duplicate);
+
+    if (!valid || duplicate) {
+        livekit_rpc_return_error("Ready ignored");
+        return;
+    }
+
+    strlcpy(accepted_ready_session_id, session_id, sizeof(accepted_ready_session_id));
+    strlcpy(accepted_ready_wake_id, wake_id, sizeof(accepted_ready_wake_id));
+    strlcpy(accepted_room, room, sizeof(accepted_room));
+    accepted_signal.session_id = accepted_ready_session_id;
+    accepted_signal.wake_id = accepted_ready_wake_id;
+    accepted_signal.room = accepted_room;
+    accepted_signal.received_at_ms = signal.received_at_ms;
+    accepted_ready = true;
+    p1_media_set_live();
+    livekit_rpc_return_ok(NULL);
+}
+
+void join_room(void)
+{
+    if (room_handle != NULL) {
+        ESP_LOGE(TAG, "Room already created");
+        return;
+    }
+
+    livekit_room_options_t room_options = {
+        .publish = {
+            .kind = LIVEKIT_MEDIA_TYPE_AUDIO,
+            .audio_encode = {
+                .codec = LIVEKIT_AUDIO_CODEC_OPUS,
+                .sample_rate = 16000,
+                .channel_count = 1
+            },
+            .capturer = media_get_capturer()
+        },
+        .subscribe = {
+            .kind = LIVEKIT_MEDIA_TYPE_AUDIO,
+            .renderer = media_get_renderer()
+        },
+        .on_state_changed = on_state_changed
+    };
+    if (livekit_room_create(&room_handle, &room_options) != LIVEKIT_ERR_NONE) {
+        ESP_LOGE(TAG, "Failed to create room");
+        return;
+    }
+    livekit_room_rpc_register(room_handle, "agent_ready", on_agent_ready);
+
+    livekit_err_t connect_res;
+#ifdef CONFIG_LK_EXAMPLE_USE_SANDBOX
+    livekit_sandbox_res_t res = {};
+    livekit_sandbox_options_t gen_options = {
+        .sandbox_id = CONFIG_LK_EXAMPLE_SANDBOX_ID,
+        .room_name = CONFIG_LK_EXAMPLE_ROOM_NAME,
+        .participant_name = CONFIG_LK_EXAMPLE_PARTICIPANT_NAME
+    };
+    if (!livekit_sandbox_generate(&gen_options, &res)) {
+        ESP_LOGE(TAG, "Failed to generate sandbox token");
+        return;
+    }
+    connect_res = livekit_room_connect(room_handle, res.server_url, res.token);
+    livekit_sandbox_res_free(&res);
+#else
+#ifdef LOCAL_LK_TOKEN
+    connect_res = livekit_room_connect(room_handle, LOCAL_LK_SERVER_URL, LOCAL_LK_TOKEN);
+#else
+    connect_res = livekit_room_connect(
+        room_handle,
+        CONFIG_LK_EXAMPLE_SERVER_URL,
+        CONFIG_LK_EXAMPLE_TOKEN);
+#endif
+#endif
+
+    if (connect_res != LIVEKIT_ERR_NONE) {
+        ESP_LOGE(TAG, "Failed to connect to room");
+    }
+}
+
+void leave_room(void)
+{
+    if (room_handle == NULL) {
+        ESP_LOGE(TAG, "Room not created");
+        return;
+    }
+    p1_media_set_silent();
+    accepted_ready = false;
+    if (livekit_room_close(room_handle) != LIVEKIT_ERR_NONE) {
+        ESP_LOGE(TAG, "Failed to leave room");
+    }
+    if (livekit_room_destroy(room_handle) != LIVEKIT_ERR_NONE) {
+        ESP_LOGE(TAG, "Failed to destroy room");
+        return;
+    }
+    room_handle = NULL;
+}
