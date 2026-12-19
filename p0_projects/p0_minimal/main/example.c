@@ -208,6 +208,12 @@ void handle_ready_timeout(void)
     }
 }
 
+void handle_wake_detected(int wake_word_index, int wakenet_model_index)
+{
+    ESP_LOGI(TAG, "[P2] wake detected word=%d model=%d (MQTT dispatch not yet wired)",
+             wake_word_index, wakenet_model_index);
+}
+
 void join_room(void)
 {
     if (room_handle != NULL) {

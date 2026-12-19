@@ -1,0 +1,242 @@
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/ringbuf.h"
+#include "esp_afe_sr_iface.h"
+#include "esp_afe_sr_models.h"
+#include "model_path.h"
+#include "esp_codec_dev.h"
+#include "codec_init.h"
+
+#include "afe_wake.h"
+
+static const char *TAG = "afe_wake";
+
+#define AFE_WAKE_SAMPLE_RATE      16000
+#define AFE_WAKE_INPUT_CHANNELS   2
+#define AFE_WAKE_INPUT_FORMAT     "MR"
+#define AFE_WAKE_FEED_STACK       (8 * 1024)
+#define AFE_WAKE_FETCH_STACK      (6 * 1024)
+#define AFE_WAKE_RB_SIZE          (512 * 1024)
+#define AFE_WAKE_COOLDOWN_MS      3000
+
+static const esp_afe_sr_iface_t *s_afe_iface;
+static void *s_afe_data;
+static int s_feed_chunksize;
+static int s_fetch_chunksize;
+static RingbufHandle_t s_ringbuf;
+static TaskHandle_t s_feed_task;
+static TaskHandle_t s_fetch_task;
+static volatile bool s_running;
+static afe_wake_cb_t s_wake_cb;
+static int64_t s_last_wake_us;
+
+static void feed_task(void *arg)
+{
+    (void)arg;
+    size_t input_bytes = (size_t)s_feed_chunksize * AFE_WAKE_INPUT_CHANNELS * sizeof(int16_t);
+    int16_t *buffer = malloc(input_bytes);
+    if (buffer == NULL) {
+        ESP_LOGE(TAG, "feed buffer alloc failed");
+        s_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    esp_codec_dev_handle_t record = get_record_handle();
+    esp_codec_dev_sample_info_t fs = {
+        .sample_rate = AFE_WAKE_SAMPLE_RATE,
+        .bits_per_sample = 16,
+        .channel = 4,
+        .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1),
+    };
+    esp_err_t err = record != NULL ? esp_codec_dev_open(record, &fs) : ESP_FAIL;
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "record open failed: %s", esp_err_to_name(err));
+        free(buffer);
+        s_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+    ESP_LOGI(TAG, "feed task started: chunksize=%d bytes=%u",
+             s_feed_chunksize, (unsigned)input_bytes);
+
+    while (s_running) {
+        err = esp_codec_dev_read(record, buffer, input_bytes);
+        if (err == ESP_OK) {
+            s_afe_iface->feed(s_afe_data, buffer);
+            vTaskDelay(1);
+        } else {
+            ESP_LOGW(TAG, "record read failed: %s", esp_err_to_name(err));
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+
+    esp_codec_dev_close(record);
+    free(buffer);
+    ESP_LOGI(TAG, "feed task exited");
+    vTaskDelete(NULL);
+}
+
+static void push_pcm(const void *data, size_t size)
+{
+    if (s_ringbuf == NULL || data == NULL || size == 0) {
+        return;
+    }
+    size_t free_size = xRingbufferGetCurFreeSize(s_ringbuf);
+    if (free_size < size) {
+        size_t dropped = 0;
+        size_t need = size - free_size;
+        while (dropped < need) {
+            size_t item_size = 0;
+            void *item = xRingbufferReceiveUpTo(s_ringbuf, &item_size, 0, 4096);
+            if (item == NULL) {
+                break;
+            }
+            vRingbufferReturnItem(s_ringbuf, item);
+            dropped += item_size;
+        }
+    }
+    xRingbufferSend(s_ringbuf, data, size, 0);
+}
+
+static void fetch_task(void *arg)
+{
+    (void)arg;
+    ESP_LOGI(TAG, "fetch task started: fetch_chunksize=%d", s_fetch_chunksize);
+
+    while (s_running) {
+        afe_fetch_result_t *res = s_afe_iface->fetch(s_afe_data);
+        if (res == NULL || res->ret_value != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+        if (res->wakeup_state == WAKENET_DETECTED) {
+            int64_t now = esp_timer_get_time();
+            if (s_last_wake_us == 0 || (now - s_last_wake_us) >= (int64_t)AFE_WAKE_COOLDOWN_MS * 1000) {
+                s_last_wake_us = now;
+                ESP_LOGI(TAG, ">>> WakeWord DETECTED model=%d word=%d <<<",
+                         res->wakenet_model_index, res->wake_word_index);
+                if (s_wake_cb != NULL) {
+                    s_wake_cb(res->wake_word_index, res->wakenet_model_index);
+                }
+            }
+        }
+        if (res->data != NULL && res->data_size > 0) {
+            push_pcm(res->data, res->data_size);
+        }
+    }
+
+    ESP_LOGI(TAG, "fetch task exited");
+    vTaskDelete(NULL);
+}
+
+esp_err_t afe_wake_init(void)
+{
+    if (s_running) {
+        return ESP_OK;
+    }
+    srmodel_list_t *models = esp_srmodel_init("model");
+    if (models == NULL) {
+        ESP_LOGE(TAG, "esp_srmodel_init failed: no model partition");
+        return ESP_FAIL;
+    }
+    for (int i = 0; i < models->num; ++i) {
+        ESP_LOGI(TAG, "model: %s", models->model_name[i]);
+    }
+
+    afe_config_t *cfg = afe_config_init(AFE_WAKE_INPUT_FORMAT, models, AFE_TYPE_FD, AFE_MODE_LOW_COST);
+    if (cfg == NULL) {
+        ESP_LOGE(TAG, "afe_config_init failed");
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "WakeNet model: %s", cfg->wakenet_model_name != NULL ? cfg->wakenet_model_name : "(none)");
+    s_afe_iface = esp_afe_handle_from_config(cfg);
+    if (s_afe_iface == NULL) {
+        afe_config_free(cfg);
+        ESP_LOGE(TAG, "esp_afe_handle_from_config failed");
+        return ESP_FAIL;
+    }
+    s_afe_data = s_afe_iface->create_from_config(cfg);
+    afe_config_free(cfg);
+    if (s_afe_data == NULL) {
+        ESP_LOGE(TAG, "AFE create failed");
+        return ESP_FAIL;
+    }
+
+    s_feed_chunksize = s_afe_iface->get_feed_chunksize(s_afe_data);
+    s_fetch_chunksize = s_afe_iface->get_fetch_chunksize(s_afe_data);
+    int feed_channels = s_afe_iface->get_feed_channel_num(s_afe_data);
+    ESP_LOGI(TAG, "AFE ready: feed_chunksize=%d channels=%d fetch_chunksize=%d",
+             s_feed_chunksize, feed_channels, s_fetch_chunksize);
+    if (s_feed_chunksize <= 0 || feed_channels != AFE_WAKE_INPUT_CHANNELS) {
+        ESP_LOGE(TAG, "AFE geometry mismatch: chunksize=%d channels=%d",
+                 s_feed_chunksize, feed_channels);
+        s_afe_iface->destroy(s_afe_data);
+        s_afe_data = NULL;
+        return ESP_FAIL;
+    }
+
+    s_ringbuf = xRingbufferCreateWithCaps(AFE_WAKE_RB_SIZE, RINGBUF_TYPE_BYTEBUF,
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_ringbuf == NULL) {
+        ESP_LOGE(TAG, "ring buffer alloc failed");
+        s_afe_iface->destroy(s_afe_data);
+        s_afe_data = NULL;
+        return ESP_FAIL;
+    }
+
+    s_running = true;
+    if (xTaskCreatePinnedToCore(feed_task, "afe_feed", AFE_WAKE_FEED_STACK, NULL, 5, &s_feed_task, 0) != pdPASS ||
+        xTaskCreatePinnedToCore(fetch_task, "afe_fetch", AFE_WAKE_FETCH_STACK, NULL, 5, &s_fetch_task, 1) != pdPASS) {
+        ESP_LOGE(TAG, "task creation failed");
+        s_running = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+void afe_wake_set_callback(afe_wake_cb_t cb)
+{
+    s_wake_cb = cb;
+}
+
+int afe_wake_read_pcm(int16_t *out, size_t max_samples, uint32_t timeout_ms)
+{
+    if (s_ringbuf == NULL || out == NULL || max_samples == 0) {
+        return 0;
+    }
+    size_t want = max_samples * sizeof(int16_t);
+    size_t got = 0;
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    while (got < want) {
+        size_t item_size = 0;
+        void *item = xRingbufferReceiveUpTo(s_ringbuf, &item_size, 0, want - got);
+        if (item != NULL && item_size > 0) {
+            memcpy((uint8_t *)out + got, item, item_size);
+            vRingbufferReturnItem(s_ringbuf, item);
+            got += item_size;
+            continue;
+        }
+        if (esp_timer_get_time() >= deadline) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    return (int)(got / sizeof(int16_t));
+}
+
+int afe_wake_get_chunksize(void)
+{
+    return s_fetch_chunksize;
+}
+
+bool afe_wake_is_running(void)
+{
+    return s_running;
+}

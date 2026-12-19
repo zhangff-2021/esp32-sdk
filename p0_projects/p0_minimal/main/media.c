@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "media.h"
+#include "afe_wake.h"
 
 static const char *TAG = "media";
 
@@ -24,7 +25,6 @@ typedef enum {
 typedef struct {
     esp_capture_audio_src_if_t base;
     esp_capture_sink_handle_t capturer_handle;
-    esp_capture_audio_src_if_t *mic_source;
     volatile p1_capture_state_t state;
 } capture_system_t;
 
@@ -38,52 +38,48 @@ static renderer_system_t renderer_system;
 
 static esp_capture_err_t p1_source_open(esp_capture_audio_src_if_t *src)
 {
-    capture_system_t *system = (capture_system_t *)src;
-    if (system->mic_source == NULL || system->mic_source->open == NULL) {
-        return ESP_CAPTURE_ERR_OK;
-    }
-    return system->mic_source->open(system->mic_source);
+    (void)src;
+    return ESP_CAPTURE_ERR_OK;
 }
 
 static esp_capture_err_t p1_source_get_support_codecs(esp_capture_audio_src_if_t *src,
                                                       const esp_capture_format_id_t **codecs,
                                                       uint8_t *num)
 {
-    capture_system_t *system = (capture_system_t *)src;
-    if (system->mic_source == NULL || system->mic_source->get_support_codecs == NULL) {
-        return -1;
-    }
-    return system->mic_source->get_support_codecs(system->mic_source, codecs, num);
+    (void)src;
+    static esp_capture_format_id_t support_codecs[] = {ESP_CAPTURE_FMT_ID_PCM};
+    *codecs = support_codecs;
+    *num = 1;
+    return ESP_CAPTURE_ERR_OK;
 }
 
 static esp_capture_err_t p1_source_set_fixed_caps(esp_capture_audio_src_if_t *src,
                                                   const esp_capture_audio_info_t *fixed_caps)
 {
-    capture_system_t *system = (capture_system_t *)src;
-    if (system->mic_source == NULL || system->mic_source->set_fixed_caps == NULL) {
-        return ESP_CAPTURE_ERR_OK;
-    }
-    return system->mic_source->set_fixed_caps(system->mic_source, fixed_caps);
+    (void)src;
+    (void)fixed_caps;
+    return ESP_CAPTURE_ERR_OK;
 }
 
 static esp_capture_err_t p1_source_negotiate_caps(esp_capture_audio_src_if_t *src,
                                                   esp_capture_audio_info_t *in_caps,
                                                   esp_capture_audio_info_t *out_caps)
 {
-    capture_system_t *system = (capture_system_t *)src;
-    if (system->mic_source == NULL || system->mic_source->negotiate_caps == NULL) {
-        return -1;
+    (void)src;
+    if (in_caps == NULL || out_caps == NULL || in_caps->format_id != ESP_CAPTURE_FMT_ID_PCM) {
+        return ESP_CAPTURE_ERR_NOT_SUPPORTED;
     }
-    return system->mic_source->negotiate_caps(system->mic_source, in_caps, out_caps);
+    out_caps->sample_rate = 16000;
+    out_caps->channel = 1;
+    out_caps->bits_per_sample = 16;
+    out_caps->format_id = ESP_CAPTURE_FMT_ID_PCM;
+    return ESP_CAPTURE_ERR_OK;
 }
 
 static esp_capture_err_t p1_source_start(esp_capture_audio_src_if_t *src)
 {
-    capture_system_t *system = (capture_system_t *)src;
-    if (system->mic_source == NULL || system->mic_source->start == NULL) {
-        return ESP_CAPTURE_ERR_OK;
-    }
-    return system->mic_source->start(system->mic_source);
+    (void)src;
+    return ESP_CAPTURE_ERR_OK;
 }
 
 static esp_capture_err_t p1_source_read_frame(esp_capture_audio_src_if_t *src,
@@ -94,44 +90,28 @@ static esp_capture_err_t p1_source_read_frame(esp_capture_audio_src_if_t *src,
         memset(frame->data, 0, frame->size);
         return ESP_CAPTURE_ERR_OK;
     }
-    if (system->mic_source == NULL || system->mic_source->read_frame == NULL) {
-        memset(frame->data, 0, frame->size);
-        return ESP_CAPTURE_ERR_OK;
+    int samples = afe_wake_read_pcm((int16_t *)frame->data, frame->size / sizeof(int16_t), 60);
+    size_t got_bytes = (size_t)samples * sizeof(int16_t);
+    if (got_bytes < frame->size) {
+        memset((uint8_t *)frame->data + got_bytes, 0, frame->size - got_bytes);
     }
-    return system->mic_source->read_frame(system->mic_source, frame);
+    return ESP_CAPTURE_ERR_OK;
 }
 
 static esp_capture_err_t p1_source_stop(esp_capture_audio_src_if_t *src)
 {
-    capture_system_t *system = (capture_system_t *)src;
-    if (system->mic_source == NULL || system->mic_source->stop == NULL) {
-        return ESP_CAPTURE_ERR_OK;
-    }
-    return system->mic_source->stop(system->mic_source);
+    (void)src;
+    return ESP_CAPTURE_ERR_OK;
 }
 
 static esp_capture_err_t p1_source_close(esp_capture_audio_src_if_t *src)
 {
-    capture_system_t *system = (capture_system_t *)src;
-    if (system->mic_source == NULL || system->mic_source->close == NULL) {
-        return ESP_CAPTURE_ERR_OK;
-    }
-    return system->mic_source->close(system->mic_source);
+    (void)src;
+    return ESP_CAPTURE_ERR_OK;
 }
 
 static int build_capturer_system(void)
 {
-    esp_codec_dev_handle_t record_handle = get_record_handle();
-    NULL_CHECK(record_handle, "Failed to get record handle");
-
-    esp_capture_audio_aec_src_cfg_t codec_cfg = {
-        .record_handle = record_handle,
-        .channel = 4,
-        .channel_mask = 1 | 2
-    };
-    capturer_system.mic_source = esp_capture_new_audio_aec_src(&codec_cfg);
-    NULL_CHECK(capturer_system.mic_source, "Failed to create audio source");
-
     capturer_system.base.open = p1_source_open;
     capturer_system.base.get_support_codecs = p1_source_get_support_codecs;
     capturer_system.base.set_fixed_caps = p1_source_set_fixed_caps;
