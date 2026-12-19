@@ -89,7 +89,8 @@ class P2TransportContractTest(unittest.TestCase):
             self.assertIn(text, self.example)
 
     def test_example_logs_transport_state_transitions(self):
-        self.assertIn('"[P2] transport %s active=%s configured=%s fallback_reason=%s room_kept=%d capturer=%s"', self.example)
+        self.assertIn('"[P2] transport %s active=%s configured=%s fallback_reason=%s room_kept=%d capturer=%s session_id=%s wake_id=%s room=%s trace_id=%s"', self.example)
+        self.assertIn("session_id=%s wake_id=%s room=%s trace_id=%s", self.example)
         self.assertIn('log_p2_transport("configured")', self.example)
         self.assertIn('log_p2_transport("ready")', self.example)
         self.assertIn('log_p2_transport("hangup")', self.example)
@@ -98,6 +99,13 @@ class P2TransportContractTest(unittest.TestCase):
     def test_disconnect_fallback_is_scoped_to_real_failures(self):
         self.assertIn("!leaving_room", self.example)
         self.assertIn("reason != LIVEKIT_FAILURE_REASON_NONE", self.example)
+
+    def test_ready_reasons_are_observable(self):
+        self.assertIn("bool stale =", self.example)
+        self.assertIn("stale=%d", self.example)
+        self.assertIn("P1_READY_REASON_STALE_READY", self.example)
+        self.assertIn("P1_READY_REASON_DUPLICATE_READY", self.example)
+        self.assertIn("P1_READY_REASON_UNAUTHORIZED", self.example)
 
     def test_direct_transport_controls_ready_to_live_transition(self):
         ready_to_live = self.example.split("if (p2_transport.active == P2_TRANSPORT_DIRECT_LIVEKIT", 1)[1]

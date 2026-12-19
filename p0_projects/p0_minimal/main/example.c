@@ -69,13 +69,17 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
 static void log_p2_transport(const char *stage)
 {
     ESP_LOGI(TAG,
-             "[P2] transport %s active=%s configured=%s fallback_reason=%s room_kept=%d capturer=%s",
+             "[P2] transport %s active=%s configured=%s fallback_reason=%s room_kept=%d capturer=%s session_id=%s wake_id=%s room=%s trace_id=%s",
              stage,
              p2_transport_name(p2_transport.active),
              p2_transport_name(p2_transport.configured),
              p2_transport_fallback_reason_name(p2_transport.fallback_reason),
              p2_transport.room_kept ? 1 : 0,
-             p2_capturer_state_name(p2_transport.capturer));
+             p2_capturer_state_name(p2_transport.capturer),
+             current_session_id,
+             current_wake_id,
+             current_room,
+             trace_id);
 }
 
 static bool copy_json_string(const cJSON *object, const char *key, char *out, size_t out_size)
@@ -140,12 +144,13 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
     bool valid = p1_ready_accept(&signal, &session, now_ms);
     bool duplicate = accepted_ready && p1_ready_is_duplicate(&signal, &accepted_signal);
+    bool stale = !valid && signal.received_at_ms > session.wake_ms + p1_ready_window_ms;
     bool authorized = invocation->caller_identity != NULL &&
                       strcmp(invocation->caller_identity, allowed_ready_caller) == 0;
     p1_ready_reason_t reason = P1_READY_REASON_OK;
     if (!authorized) {
         reason = P1_READY_REASON_UNAUTHORIZED;
-    } else if (!valid && signal.received_at_ms > session.wake_ms + p1_ready_window_ms) {
+    } else if (stale) {
         reason = P1_READY_REASON_STALE_READY;
     } else if (!valid) {
         reason = P1_READY_REASON_OLD_SESSION_READY;
@@ -155,11 +160,11 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     p1_ready_ack_t ack = p1_ready_build_ack(reason, "SILENT", now_ms, request_trace_id);
     int64_t delta_ms = (int64_t)signal.received_at_ms - (int64_t)current_wake_ts_ms;
     ESP_LOGI(TAG,
-             "[P1] ready source=%s session_id=%s wake_id=%s room=%s trace_id=%s wake_ts=%u agent_ready_ts=%u delta_ms=%lld valid=%d duplicate=%d reason=%s",
+             "[P1] ready source=%s session_id=%s wake_id=%s room=%s trace_id=%s wake_ts=%u agent_ready_ts=%u delta_ms=%lld valid=%d duplicate=%d stale=%d reason=%s",
              invocation->caller_identity != NULL ? invocation->caller_identity : "unknown",
              session_id, wake_id, room, request_trace_id, current_wake_ts_ms,
              signal.received_at_ms, (long long)delta_ms, valid, duplicate,
-             p1_ready_reason_name(reason));
+             stale, p1_ready_reason_name(reason));
 
     if (!ack.ok) {
         livekit_rpc_return_error(p1_ready_reason_name(reason));
