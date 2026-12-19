@@ -24,6 +24,7 @@ class P2TransportContractTest(unittest.TestCase):
         self.assertIn("p2_transport_fallback", self.header)
         self.assertIn("p2_transport_apply_ready", self.header)
         self.assertIn("p2_transport_apply_hangup", self.header)
+        self.assertIn("p2_transport_session_init", self.header)
 
     def test_gateway_fallback_reasons_are_explicit(self):
         for reason in (
@@ -57,6 +58,11 @@ class P2TransportContractTest(unittest.TestCase):
         self.assertIn("current_session_id", self.header)
         self.assertIn("current_wake_id", self.header)
         self.assertIn("current_room", self.header)
+        self.assertIn("p2_transport_ready_fields_match(session_id, wake_id, room", self.source)
+
+    def test_fallback_keeps_room_for_gateway_switch(self):
+        self.assertIn("state->active = P2_TRANSPORT_GATEWAY", self.source)
+        self.assertIn("state->room_kept = true", self.source)
 
 
 if __name__ == "__main__":

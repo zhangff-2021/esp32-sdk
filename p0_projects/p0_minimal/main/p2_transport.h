@@ -35,6 +35,11 @@ typedef struct {
     uint64_t trace_id;
 } p2_transport_state_t;
 
+void p2_transport_session_init(p2_transport_state_t *state,
+                               const char *session_id,
+                               const char *wake_id,
+                               const char *room);
+
 bool p2_transport_ready_fields_match(const char *session_id,
                                      const char *wake_id,
                                      const char *room,
