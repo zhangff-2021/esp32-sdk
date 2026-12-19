@@ -101,14 +101,5 @@ class P1LogicTest(unittest.TestCase):
         self.assertIn("P2_CALL_STATE_CONNECTING_ROOM", source)
 
 
-class P2GainContractTest(unittest.TestCase):
-    def test_afe_applies_device_microphone_and_reference_gain(self):
-        source = (ROOT / "main" / "afe_wake.c").read_text(encoding="utf-8")
-        self.assertIn("esp_codec_dev_set_in_channel_gain", source)
-        self.assertIn("ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0)", source)
-        self.assertIn("ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2)", source)
-        self.assertIn("30.0f", source)
-
-
 if __name__ == "__main__":
     unittest.main()

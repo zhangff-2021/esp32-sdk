@@ -181,7 +181,6 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
                   copy_json_string(root, "wake_id", candidate.wake_id, sizeof(candidate.wake_id)) &&
                   copy_json_string(root, "session_id", candidate.session_id, sizeof(candidate.session_id)) &&
                   copy_json_string(root, "dispatch_id", candidate.dispatch_id, sizeof(candidate.dispatch_id)) &&
-                  copy_json_string(root, "job_id", candidate.job_id, sizeof(candidate.job_id)) &&
                   copy_json_string(root, "room", candidate.room, sizeof(candidate.room)) &&
                   copy_json_string(root, "identity", candidate.identity, sizeof(candidate.identity)) &&
                   copy_json_string(root, "trace_id", candidate.trace_id, sizeof(candidate.trace_id));
@@ -214,7 +213,6 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
                                                      candidate.wake_id,
                                                      candidate.room,
                                                      candidate.identity,
-                                                     candidate.job_id,
                                                      allowed_ready_caller,
                                                      candidate.trace_id);
     if (!accepted) {
@@ -279,7 +277,7 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
         .session_id = session_grant.session_id,
         .wake_id = session_grant.wake_id,
         .room = session_grant.room,
-        .wake_ms = session_grant.received_at_ms
+        .wake_ms = (uint32_t)esp_log_timestamp()
     };
     uint32_t now_ms = signal.received_at_ms;
     bool fields_match = p2_transport_ready_fields_match(session_id, wake_id, room,
@@ -308,7 +306,7 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     p1_ready_ack_t ack = p1_ready_build_ack(reason, "SILENT", now_ms, request_trace_id);
     char ack_payload[256];
     snprintf(ack_payload, sizeof(ack_payload),
-             "{\"ok\":%s,\"reason\":\"%s\",\"state\":\"%s\",\"received_at_ms\":%u,\"trace_id\":\"%s\"}",
+             "{\"ok\":%s,\"reason\":\"%s\",\"state\":\"%s\",\"received_at\":%u,\"trace_id\":\"%s\"}",
              ack.ok ? "true" : "false",
              p1_ready_reason_name(ack.reason),
              ack.ok ? "LIVE" : "SILENT",

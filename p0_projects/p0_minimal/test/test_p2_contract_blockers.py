@@ -12,7 +12,6 @@ TRANSPORT_SOURCE = (MAIN / "p2_transport.c").read_text(encoding="utf-8")
 GRANT_HEADER = (MAIN / "p2_session_grant.h").read_text(encoding="utf-8")
 GRANT_SOURCE = (MAIN / "p2_session_grant.c").read_text(encoding="utf-8")
 AFE_SOURCE = (MAIN / "afe_wake.c").read_text(encoding="utf-8")
-TRANSPORT_SOURCE = (MAIN / "p2_transport.c").read_text(encoding="utf-8")
 
 
 class FakeGrant:
@@ -112,7 +111,7 @@ class P2ContractBlockerTest(unittest.TestCase):
         self.assertLess(EXAMPLE.index("NO_SESSION_GRANT"),
                         EXAMPLE.index("Invalid ready payload"))
         self.assertIn("p2_transport_ready_fields_match", EXAMPLE)
-        for field in ("dispatch_id", "job_id", "agent_identity", "trace_id"):
+        for field in ("dispatch_id", "agent_identity", "trace_id"):
             self.assertIn(field, EXAMPLE)
 
     def test_grant_expiry_uses_server_unix_seconds(self):
@@ -120,12 +119,22 @@ class P2ContractBlockerTest(unittest.TestCase):
         self.assertIn('"expires_at"', body)
         self.assertIn("time(NULL)", body)
         self.assertNotIn("p2_session_grant_apply", body.split("time(NULL)", 1)[0].split('"expires_at"', 1)[0])
+        self.assertIn("now_sec", body)
+        self.assertNotIn('"job_id"', body)
+
+    def test_ready_uses_separate_server_expiry_and_monotonic_window(self):
+        ready_body = self.function_body("static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)\n{")
+        self.assertIn("p2_session_grant_is_valid(&session_grant, (uint32_t)time(NULL))", ready_body)
+        self.assertIn(".received_at_ms = (uint32_t)esp_log_timestamp()", ready_body)
+        self.assertNotIn("session_grant.received_at_ms", ready_body)
+        self.assertIn('\\"received_at\\"', ready_body)
+        self.assertNotIn('"received_at_ms"', ready_body)
 
     def test_ready_job_id_is_not_dispatch_id(self):
         match_body = TRANSPORT_SOURCE.split("bool p2_transport_ready_fields_match", 1)[1]
         self.assertIn("field_set(ready_job_id)", match_body)
         self.assertNotIn("field_equal(ready_job_id, expected->dispatch_id)", match_body)
-        self.assertIn("field_equal(ready_job_id, expected->job_id)", match_body)
+        self.assertNotIn("expected->job_id", match_body)
 
     def test_duplicate_ready_precedes_active_wake_check(self):
         ready_body = self.function_body("static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)\n{")

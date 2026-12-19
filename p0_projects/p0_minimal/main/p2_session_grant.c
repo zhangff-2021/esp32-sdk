@@ -22,7 +22,7 @@ void p2_session_grant_clear(p2_session_grant_t *grant)
     strcpy(grant->trace_id, "trace-unknown");
 }
 
-bool p2_session_grant_is_valid(const p2_session_grant_t *grant, uint32_t now_ms)
+bool p2_session_grant_is_valid(const p2_session_grant_t *grant, uint32_t now_sec)
 {
     if (grant == NULL || !grant->valid) {
         return false;
@@ -32,7 +32,7 @@ bool p2_session_grant_is_valid(const p2_session_grant_t *grant, uint32_t now_ms)
         !grant_string_set(grant->identity) || !grant_string_set(grant->trace_id)) {
         return false;
     }
-    return now_ms <= grant->expires_at;
+    return now_sec <= grant->expires_at;
 }
 
 p2_session_grant_reason_t p2_session_grant_apply(p2_session_grant_t *grant,
@@ -41,7 +41,7 @@ p2_session_grant_reason_t p2_session_grant_apply(p2_session_grant_t *grant,
                                                   const char *expected_wake_id,
                                                   const char *expected_room,
                                                   const char *expected_identity,
-                                                  uint32_t now_ms)
+                                                  uint32_t now_sec)
 {
     if (grant == NULL || candidate == NULL) {
         return P2_SESSION_GRANT_REASON_BAD_PAYLOAD;
@@ -52,7 +52,7 @@ p2_session_grant_reason_t p2_session_grant_apply(p2_session_grant_t *grant,
         !grant_string_set(candidate->room) ||
         !grant_string_set(candidate->identity) ||
         !grant_string_set(candidate->trace_id) ||
-        candidate->expires_at == 0 || candidate->expires_at <= now_ms) {
+        candidate->expires_at == 0 || candidate->expires_at <= now_sec) {
         return P2_SESSION_GRANT_REASON_BAD_PAYLOAD;
     }
     if (!grant_string_equal(candidate->device_id, expected_device_id)) {
@@ -73,7 +73,7 @@ p2_session_grant_reason_t p2_session_grant_apply(p2_session_grant_t *grant,
     }
 
     *grant = *candidate;
-    grant->received_at_ms = now_ms;
+    grant->received_at_sec = now_sec;
     grant->valid = true;
     return P2_SESSION_GRANT_REASON_OK;
 }

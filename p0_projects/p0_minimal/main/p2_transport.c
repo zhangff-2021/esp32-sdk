@@ -76,7 +76,6 @@ bool p2_transport_begin_wake(p2_transport_state_t *state,
     copy_field(state->session.trace_id, sizeof(state->session.trace_id), wake_trace_id);
     state->session.session_id[0] = '\0';
     state->session.dispatch_id[0] = '\0';
-    state->session.job_id[0] = '\0';
     state->session.room[0] = '\0';
     state->ready_seen = false;
     state->call_state = P2_CALL_STATE_WAKING;
@@ -89,7 +88,6 @@ bool p2_transport_apply_session_grant(p2_transport_state_t *state,
                                       const char *wake_id,
                                       const char *room,
                                       const char *identity,
-                                      const char *job_id,
                                       const char *agent_identity,
                                       const char *trace_id)
 {
@@ -101,7 +99,6 @@ bool p2_transport_apply_session_grant(p2_transport_state_t *state,
     }
     copy_field(state->session.session_id, sizeof(state->session.session_id), session_id);
     copy_field(state->session.dispatch_id, sizeof(state->session.dispatch_id), dispatch_id);
-    copy_field(state->session.job_id, sizeof(state->session.job_id), job_id);
     copy_field(state->session.room, sizeof(state->session.room), room);
     copy_field(state->session.agent_identity, sizeof(state->session.agent_identity), agent_identity);
     copy_field(state->session.trace_id, sizeof(state->session.trace_id), trace_id);
@@ -143,7 +140,7 @@ bool p2_transport_ready_fields_match(const char *ready_session_id,
            field_equal(ready_wake_id, expected->wake_id) &&
            field_equal(ready_room, expected->room) &&
            field_equal(ready_dispatch_id, expected->dispatch_id) &&
-           field_equal(ready_job_id, expected->job_id) &&
+           field_set(ready_job_id) &&
            field_equal(ready_trace_id, expected->trace_id) &&
            field_equal(ready_agent_identity, expected_agent_identity);
 }
@@ -186,7 +183,6 @@ bool p2_transport_apply_hangup(p2_transport_state_t *state)
     state->session.session_id[0] = '\0';
     state->session.wake_id[0] = '\0';
     state->session.dispatch_id[0] = '\0';
-    state->session.job_id[0] = '\0';
     return true;
 }
 

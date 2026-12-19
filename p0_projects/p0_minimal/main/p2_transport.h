@@ -42,7 +42,6 @@ typedef struct {
     char wake_id[64];
     char room[128];
     char dispatch_id[128];
-    char job_id[128];
     char agent_identity[128];
     char trace_id[128];
 } p2_current_session_t;
@@ -78,7 +77,6 @@ bool p2_transport_apply_session_grant(p2_transport_state_t *state,
                                       const char *wake_id,
                                       const char *room,
                                       const char *identity,
-                                      const char *job_id,
                                       const char *agent_identity,
                                       const char *trace_id);
 
