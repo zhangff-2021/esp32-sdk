@@ -4,6 +4,7 @@
 #include "example.h"
 #include "livekit_example_utils.h"
 #include "media.h"
+#include "audio_smoke.h"
 
 #include "livekit.h"
 
@@ -14,6 +15,9 @@ void app_main(void)
     livekit_system_init();
     board_init();
     media_init();
+#if CONFIG_LK_EXAMPLE_AUDIO_SMOKE
+    audio_smoke_run();
+#endif
     log_memory_info("after_media_init");
     esp_sntp_config_t sntp_config = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(2,
         ESP_SNTP_SERVER_LIST("time.google.com", "pool.ntp.org"));

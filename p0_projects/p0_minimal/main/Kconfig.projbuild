@@ -14,6 +14,13 @@ menu "LiveKit Example"
             The model of dev board you are using. See board_cfg.txt from the codec
             board component for a list of supported boards.
 
+    config LK_EXAMPLE_AUDIO_SMOKE
+        bool "Run minimal audio record/playback smoke at boot"
+        default n
+        help
+            Record 500 ms from the microphone and play a 440 Hz tone at startup.
+            Used to validate the board-level codec wiring on real hardware.
+
     choice LK_EXAMPLE_CONNECTION_METHOD
         prompt "Choose room connection method"
         help

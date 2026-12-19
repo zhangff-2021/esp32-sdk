@@ -22,8 +22,8 @@ typedef enum {
 } p1_capture_state_t;
 
 typedef struct {
-    esp_capture_sink_handle_t capturer_handle;
     esp_capture_audio_src_if_t base;
+    esp_capture_sink_handle_t capturer_handle;
     esp_capture_audio_src_if_t *mic_source;
     volatile p1_capture_state_t state;
 } capture_system_t;
