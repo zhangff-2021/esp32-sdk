@@ -218,6 +218,17 @@ static bool copy_json_string(const cJSON *object, const char *key, char *out, si
     return true;
 }
 
+static void reject_platform_session_grant(const char *reason, const char *trace_id,
+                                          char *reason_out, size_t reason_size)
+{
+    ESP_LOGE(TAG, "[P2] session grant rejected reason=%s trace_id=%s",
+             reason != NULL ? reason : "UNKNOWN",
+             trace_id != NULL && trace_id[0] != '\0' ? trace_id : "trace-unknown");
+    if (reason_out != NULL && reason_size > 0) {
+        strlcpy(reason_out, reason != NULL ? reason : "UNKNOWN", reason_size);
+    }
+}
+
 static bool apply_platform_session_grant(const char *payload, size_t length,
                                          const char *caller,
                                          char *reason_out, size_t reason_size)
@@ -226,22 +237,19 @@ static bool apply_platform_session_grant(const char *payload, size_t length,
         reason_out[0] = '\0';
     }
     if (caller == NULL || strcmp(caller, allowed_grant_caller) != 0) {
-        if (reason_out != NULL && reason_size > 0) {
-            strlcpy(reason_out, "UNAUTHORIZED_GRANT_CALLER", reason_size);
-        }
+        reject_platform_session_grant("UNAUTHORIZED_GRANT_CALLER", "trace-unknown",
+                                      reason_out, reason_size);
         return false;
     }
     if (payload == NULL || length == 0) {
-        if (reason_out != NULL && reason_size > 0) {
-            strlcpy(reason_out, "Missing grant payload", reason_size);
-        }
+        reject_platform_session_grant("Missing grant payload", "trace-unknown",
+                                      reason_out, reason_size);
         return false;
     }
     cJSON *root = cJSON_Parse(payload);
     if (root == NULL) {
-        if (reason_out != NULL && reason_size > 0) {
-            strlcpy(reason_out, "Invalid grant JSON", reason_size);
-        }
+        reject_platform_session_grant("Invalid grant JSON", "trace-unknown",
+                                      reason_out, reason_size);
         return false;
     }
     p2_session_grant_t candidate;
@@ -254,16 +262,17 @@ static bool apply_platform_session_grant(const char *payload, size_t length,
                   copy_json_string(root, "identity", candidate.identity, sizeof(candidate.identity)) &&
                   copy_json_string(root, "trace_id", candidate.trace_id, sizeof(candidate.trace_id));
     const cJSON *expires_at = cJSON_GetObjectItemCaseSensitive(root, "expires_at");
-    if (!cJSON_IsNumber(expires_at)) {
+    if (!cJSON_IsNumber(expires_at) || expires_at->valuedouble <= 0.0 ||
+        expires_at->valuedouble > (double)UINT32_MAX ||
+        expires_at->valuedouble != (double)(int32_t)expires_at->valuedouble) {
         parsed = false;
     } else {
-        candidate.expires_at = (uint32_t)expires_at->valuedouble;
+        candidate.expires_at = expires_at->valueint;
     }
     cJSON_Delete(root);
     if (!parsed) {
-        if (reason_out != NULL && reason_size > 0) {
-            strlcpy(reason_out, "Invalid session grant", reason_size);
-        }
+        reject_platform_session_grant("Invalid session grant", candidate.trace_id,
+                                      reason_out, reason_size);
         return false;
     }
 
@@ -273,11 +282,8 @@ static bool apply_platform_session_grant(const char *payload, size_t length,
                                                                current_room, media_config.identity,
                                                                now_sec);
     if (reason != P2_SESSION_GRANT_REASON_OK) {
-        ESP_LOGE(TAG, "[P2] session grant rejected reason=%s trace_id=%s",
-                 p2_session_grant_reason_name(reason), candidate.trace_id);
-        if (reason_out != NULL && reason_size > 0) {
-            strlcpy(reason_out, p2_session_grant_reason_name(reason), reason_size);
-        }
+        reject_platform_session_grant(p2_session_grant_reason_name(reason),
+                                      candidate.trace_id, reason_out, reason_size);
         return false;
     }
     bool accepted = p2_transport_apply_session_grant(&p2_transport,
@@ -290,9 +296,8 @@ static bool apply_platform_session_grant(const char *payload, size_t length,
                                                      candidate.trace_id);
     if (!accepted) {
         p2_session_grant_clear(&pending_grant);
-        if (reason_out != NULL && reason_size > 0) {
-            strlcpy(reason_out, "GRANT_NOT_ACCEPTED", reason_size);
-        }
+        reject_platform_session_grant("GRANT_NOT_ACCEPTED", candidate.trace_id,
+                                      reason_out, reason_size);
         return false;
     }
     session_grant = pending_grant;

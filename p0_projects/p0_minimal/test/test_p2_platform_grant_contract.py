@@ -65,6 +65,17 @@ class P2PlatformGrantTest(unittest.TestCase):
         self.assertIn("ready_deadline_ms", body)
         self.assertNotIn("p2_transport_apply_ready", body)
         self.assertNotIn("p1_media_set_live", body)
+        self.assertIn("reject_platform_session_grant", body)
+        self.assertIn("Invalid grant JSON", body)
+        self.assertIn("Invalid session grant", body)
+        reject_body = self.function_body(
+            EXAMPLE,
+            "static void reject_platform_session_grant(const char *reason, const char *trace_id,\n"
+            "                                          char *reason_out, size_t reason_size)\n{",
+        )
+        self.assertIn("session grant rejected reason=%s trace_id=%s", reject_body)
+        self.assertIn("expires_at->valueint", body)
+        self.assertIn("valuedouble", body)
 
     def test_expired_grant_reports_explicit_reason(self):
         self.assertIn("P2_SESSION_GRANT_REASON_EXPIRED", GRANT_SOURCE)
