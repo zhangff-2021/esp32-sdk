@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,6 +43,14 @@ static volatile uint32_t s_fetch_frames;
 static int64_t s_stats_us;
 static volatile int16_t s_mic_peak;
 static volatile int16_t s_ref_peak;
+static volatile int32_t s_mic_sum_sq;
+static volatile int32_t s_ref_sum_sq;
+static volatile uint32_t s_mic_clipped;
+static volatile uint32_t s_ref_clipped;
+static volatile uint32_t s_feed_count;
+static volatile uint32_t s_feed_overruns;
+static volatile uint32_t s_feed_max_us;
+static volatile uint32_t s_raw_wake_hits;
 
 static void feed_task(void *arg)
 {
@@ -87,17 +96,55 @@ static void feed_task(void *arg)
         err = esp_codec_dev_read(record, buffer, input_bytes);
         if (err == ESP_OK) {
             s_feed_frames++;
+            uint32_t feed_count = ++s_feed_count;
+            int64_t feed_start_us = esp_timer_get_time();
+            int32_t mic_sum_sq = 0;
+            int32_t ref_sum_sq = 0;
             for (int sample_index = 0; sample_index < s_feed_chunksize; ++sample_index) {
                 int16_t mic_sample = buffer[2 * sample_index];
                 int16_t ref_sample = buffer[2 * sample_index + 1];
-                if (abs(mic_sample) > s_mic_peak) {
-                    s_mic_peak = abs(mic_sample);
+                int mic_abs = abs((int)mic_sample);
+                int ref_abs = abs((int)ref_sample);
+                mic_sum_sq += mic_sample * mic_sample;
+                ref_sum_sq += ref_sample * ref_sample;
+                if (mic_abs > s_mic_peak) {
+                    s_mic_peak = mic_abs;
                 }
-                if (abs(ref_sample) > s_ref_peak) {
-                    s_ref_peak = abs(ref_sample);
+                if (ref_abs > s_ref_peak) {
+                    s_ref_peak = ref_abs;
+                }
+                if (mic_abs >= 32760) {
+                    ++s_mic_clipped;
+                }
+                if (ref_abs >= 32760) {
+                    ++s_ref_clipped;
                 }
             }
+            s_mic_sum_sq += mic_sum_sq;
+            s_ref_sum_sq += ref_sum_sq;
             s_afe_iface->feed(s_afe_data, buffer);
+            uint32_t feed_elapsed_us = (uint32_t)(esp_timer_get_time() - feed_start_us);
+            uint32_t feed_budget_us = (uint32_t)s_feed_chunksize * 1000000u / AFE_WAKE_SAMPLE_RATE;
+            if (feed_elapsed_us > s_feed_max_us) {
+                s_feed_max_us = feed_elapsed_us;
+            }
+            if (feed_elapsed_us > feed_budget_us) {
+                ++s_feed_overruns;
+            }
+            if ((feed_count % 32) == 0) {
+                int32_t mic_rms = (int32_t)sqrtf((float)s_mic_sum_sq / (float)(s_feed_chunksize * 32));
+                int32_t ref_rms = (int32_t)sqrtf((float)s_ref_sum_sq / (float)(s_feed_chunksize * 32));
+                ESP_LOGI(TAG,
+                         "AFE feed stats: mic_peak=%d mic_rms=%d mic_clip=%lu ref_peak=%d ref_rms=%d ref_clip=%lu",
+                         (int)s_mic_peak, (int)mic_rms, (unsigned long)s_mic_clipped,
+                         (int)s_ref_peak, (int)ref_rms, (unsigned long)s_ref_clipped);
+                s_mic_peak = 0;
+                s_ref_peak = 0;
+                s_mic_sum_sq = 0;
+                s_ref_sum_sq = 0;
+                s_mic_clipped = 0;
+                s_ref_clipped = 0;
+            }
             vTaskDelay(1);
         } else {
             ESP_LOGW(TAG, "record read failed: %s", esp_err_to_name(err));
@@ -142,18 +189,36 @@ static void fetch_task(void *arg)
         afe_fetch_result_t *res = s_afe_iface->fetch(s_afe_data);
         s_fetch_frames++;
         if (esp_timer_get_time() - s_stats_us >= 5000000) {
-            ESP_LOGW(TAG, "AFE stats: fetch=%u feed=%u mic_peak=%d ref_peak=%d",
+            ESP_LOGW(TAG,
+                     "AFE stats: fetch=%u feed=%u feed_max_us=%lu over_budget=%lu raw_wake=%lu "
+                     "mic_peak=%d ref_peak=%d",
                      (unsigned)s_fetch_frames, (unsigned)s_feed_frames,
+                     (unsigned long)s_feed_max_us, (unsigned long)s_feed_overruns,
+                     (unsigned long)s_raw_wake_hits,
                      (int)s_mic_peak, (int)s_ref_peak);
             s_fetch_frames = 0;
             s_feed_frames = 0;
+            s_feed_count = 0;
+            s_feed_overruns = 0;
+            s_feed_max_us = 0;
+            s_raw_wake_hits = 0;
             s_mic_peak = 0;
             s_ref_peak = 0;
+            s_mic_sum_sq = 0;
+            s_ref_sum_sq = 0;
+            s_mic_clipped = 0;
+            s_ref_clipped = 0;
             s_stats_us = esp_timer_get_time();
         }
         if (res == NULL || res->ret_value != ESP_OK) {
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
+        }
+        if (res->wakeup_state != 0) {
+            ++s_raw_wake_hits;
+            ESP_LOGI(TAG, "raw wakeup_state=%d model=%d word=%d",
+                     (int)res->wakeup_state, res->wakenet_model_index,
+                     res->wake_word_index);
         }
         if (res->wakeup_state == WAKENET_DETECTED) {
             int64_t now = esp_timer_get_time();

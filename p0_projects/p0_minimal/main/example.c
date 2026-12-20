@@ -6,6 +6,7 @@
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_wifi.h"
 #include "cJSON.h"
 #include "livekit.h"
 #include "livekit_sandbox.h"
@@ -39,6 +40,29 @@
 #endif
 
 #define P2_READY_TIMEOUT_MS 15000U
+#ifndef CONFIG_LK_POC_SIMULATED_WAKE_DELAY_MS
+#define CONFIG_LK_POC_SIMULATED_WAKE_DELAY_MS 20000
+#endif
+#ifndef CONFIG_LK_POC_SIMULATED_CALL_DURATION_MS
+#define CONFIG_LK_POC_SIMULATED_CALL_DURATION_MS 30000
+#endif
+#define P2_SIMULATED_WAKE_DELAY_MS ((uint32_t)CONFIG_LK_POC_SIMULATED_WAKE_DELAY_MS)
+#define P2_SIMULATED_CALL_DURATION_MS ((uint32_t)CONFIG_LK_POC_SIMULATED_CALL_DURATION_MS)
+#define P2_METRIC_PERIODIC_LOG_MS 5000U
+
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+static bool simulated_wake_pending;
+static uint32_t simulated_wake_due_ms;
+static uint32_t room_connected_ms;
+static uint32_t simulated_wake_ms;
+static uint32_t session_grant_ms;
+static uint32_t agent_ready_ms;
+static uint32_t live_transition_ms;
+static uint32_t sim_call_due_ms;
+static uint32_t last_periodic_metric_ms;
+static uint32_t wifi_reconnect_count;
+static bool wifi_was_connected;
+#endif
 
 static const char *TAG = "livekit_example";
 static const char *allowed_ready_caller = P2_ALLOWED_READY_CALLER;
@@ -70,6 +94,9 @@ static void clear_session_locals(void);
 static void commit_session_end(const char *stage);
 static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *ctx);
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx);
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+static void log_sim_wake_metrics(const char *stage);
+#endif
 
 void log_memory_info(const char *stage)
 {
@@ -113,6 +140,19 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
     if (state == LIVEKIT_CONNECTION_STATE_CONNECTED) {
         p2_transport_mark_room_connected(&p2_transport);
         log_memory_info("connected");
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+        room_connected_ms = (uint32_t)esp_log_timestamp();
+        wifi_was_connected = true;
+        if (!simulated_wake_pending && p2_transport.room_kept &&
+            p2_transport.capturer == P2_CAPTURER_SILENT) {
+            simulated_wake_pending = true;
+            simulated_wake_due_ms = (uint32_t)esp_log_timestamp() + P2_SIMULATED_WAKE_DELAY_MS;
+            ESP_LOGW(TAG,
+                     "[P2][SIMULATED_WAKE] scheduled reason=LINK_STATE_MACHINE_TEST_ONLY delay_ms=%u capturer=%s",
+                     (unsigned)P2_SIMULATED_WAKE_DELAY_MS,
+                     p2_capturer_state_name(p2_transport.capturer));
+        }
+#endif
     }
 
     livekit_failure_reason_t reason = livekit_room_get_failure_reason(room_handle);
@@ -122,6 +162,9 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
     if (state == LIVEKIT_CONNECTION_STATE_DISCONNECTED) {
         p2_transport_mark_room_disconnected(&p2_transport);
         commit_session_end("disconnected");
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+        wifi_was_connected = false;
+#endif
         if (!leaving_room && reason != LIVEKIT_FAILURE_REASON_NONE &&
             p2_transport.active == P2_TRANSPORT_DIRECT_LIVEKIT) {
             p2_transport_fallback(&p2_transport, P2_TRANSPORT_REASON_CONNECT_FAILED);
@@ -222,6 +265,15 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
     }
     session_grant = pending_grant;
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
+    ESP_LOGI(TAG, "[P2][SIM_METRIC] session grant accepted now_ms=%u wake_ms=%u",
+             (unsigned)now_ms, (unsigned)current_wake_ts_ms);
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+    session_grant_ms = now_ms;
+    if (simulated_wake_ms != 0) {
+        ESP_LOGI(TAG, "[P2][SIM_METRIC] wake_to_session_grant_ms=%u",
+                 (unsigned)(session_grant_ms - simulated_wake_ms));
+    }
+#endif
     ready_deadline_ms = now_ms + P2_READY_TIMEOUT_MS;
     livekit_rpc_return_ok("{\"ok\":true,\"reason\":\"OK\",\"state\":\"WAIT_READY\"}");
     log_p2_transport("session_grant");
@@ -341,6 +393,20 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     wake_armed = false;
     ready_deadline_ms = 0;
     p1_media_set_live();
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+    agent_ready_ms = signal.received_at_ms;
+    live_transition_ms = (uint32_t)esp_log_timestamp();
+    sim_call_due_ms = live_transition_ms + P2_SIMULATED_CALL_DURATION_MS;
+    p1_simulated_call_start();
+    if (simulated_wake_ms != 0) {
+        ESP_LOGI(TAG,
+                 "[P2][SIM_METRIC] wake_to_agent_ready_ms=%u ready_to_live_ms=%u "
+                 "grant_to_agent_ready_ms=%u",
+                 (unsigned)(agent_ready_ms - simulated_wake_ms),
+                 (unsigned)(live_transition_ms - agent_ready_ms),
+                 session_grant_ms != 0 ? (unsigned)(agent_ready_ms - session_grant_ms) : 0);
+    }
+#endif
     log_p2_transport("ready");
     livekit_rpc_return_ok(ack_payload);
 }
@@ -376,6 +442,14 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
     snprintf(session_grant.trace_id, sizeof(session_grant.trace_id), "trace-%lu",
              (unsigned long)now_ms);
     current_wake_ts_ms = now_ms;
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+    simulated_wake_ms = now_ms;
+    session_grant_ms = 0;
+    agent_ready_ms = 0;
+    live_transition_ms = 0;
+    sim_call_due_ms = 0;
+    p1_simulated_call_reset();
+#endif
     wake_armed = true;
     if (!p2_transport_begin_wake(&p2_transport, current_wake_id, session_grant.trace_id)) {
         wake_armed = false;
@@ -396,6 +470,38 @@ void p2_monitor_task(void *arg)
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         handle_ready_timeout();
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+        wifi_ap_record_t ap_record;
+        bool wifi_connected = esp_wifi_sta_get_ap_info(&ap_record) == ESP_OK;
+        if (wifi_was_connected && !wifi_connected) {
+            wifi_reconnect_count++;
+            ESP_LOGW(TAG, "[P2][SIM_METRIC] wifi_disconnect detected rssi=%d reconnect_count=%u",
+                     ap_record.rssi, (unsigned)wifi_reconnect_count);
+        } else if (!wifi_was_connected && wifi_connected) {
+            ESP_LOGW(TAG, "[P2][SIM_METRIC] wifi_reconnect detected rssi=%d reconnect_count=%u",
+                     ap_record.rssi, (unsigned)wifi_reconnect_count);
+        }
+        wifi_was_connected = wifi_connected;
+        if (simulated_wake_pending && p2_transport.room_kept &&
+            p2_transport.capturer == P2_CAPTURER_SILENT &&
+            p2_transport.call_state == P2_CALL_STATE_IDLE &&
+            (uint32_t)esp_log_timestamp() >= simulated_wake_due_ms) {
+            simulated_wake_pending = false;
+            ESP_LOGW(TAG,
+                     "[P2][SIMULATED_WAKE] inject reason=LINK_STATE_MACHINE_TEST_ONLY word=0 model=0 state=%s",
+                     p2_call_state_name(p2_transport.call_state));
+            handle_wake_detected(0, 0);
+        }
+        if (sim_call_due_ms != 0 && (uint32_t)esp_log_timestamp() >= sim_call_due_ms) {
+            sim_call_due_ms = 0;
+            ESP_LOGW(TAG, "[P2][SIM_CALL] 30s timer elapsed, triggering hangup");
+            leave_room();
+        }
+        if ((uint32_t)esp_log_timestamp() >= last_periodic_metric_ms + P2_METRIC_PERIODIC_LOG_MS) {
+            last_periodic_metric_ms = (uint32_t)esp_log_timestamp();
+            log_sim_wake_metrics("periodic_5s");
+        }
+#endif
         logMemoryAndStacks("periodic");
     }
 }
@@ -413,6 +519,13 @@ static void clear_session_locals(void)
     accepted_ready_wake_id[0] = '\0';
     accepted_room[0] = '\0';
     memset(&accepted_signal, 0, sizeof(accepted_signal));
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+    simulated_wake_ms = 0;
+    session_grant_ms = 0;
+    agent_ready_ms = 0;
+    live_transition_ms = 0;
+    sim_call_due_ms = 0;
+#endif
 }
 
 static void commit_session_end(const char *stage)
@@ -422,12 +535,40 @@ static void commit_session_end(const char *stage)
     }
     leaving_room = true;
     p1_media_set_silent();
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+    p1_simulated_call_stop(stage);
+#endif
     clear_session_locals();
     p2_transport_apply_hangup(&p2_transport);
     log_p2_transport(stage);
     logMemoryAndStacks(stage);
     leaving_room = false;
 }
+
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+static void log_sim_wake_metrics(const char *stage)
+{
+    wifi_ap_record_t ap_record;
+    int16_t rssi = 0;
+    if (esp_wifi_sta_get_ap_info(&ap_record) == ESP_OK) {
+        rssi = ap_record.rssi;
+    }
+    ESP_LOGI(TAG,
+             "[P2][SIM_METRIC] %s room_connected_ms=%u room_stable_ms=%u "
+             "sim_wake_ms=%u grant_ms=%u ready_ms=%u live_ms=%u "
+             "wifi_rssi=%d wifi_reconnect_count=%u",
+             stage,
+             (unsigned)room_connected_ms,
+             room_connected_ms != 0 ? (unsigned)((uint32_t)esp_log_timestamp() - room_connected_ms) : 0,
+             (unsigned)simulated_wake_ms,
+             (unsigned)session_grant_ms,
+             (unsigned)agent_ready_ms,
+             (unsigned)live_transition_ms,
+             (int)rssi,
+             (unsigned)wifi_reconnect_count);
+    logMemoryAndStacks("sim_metric_5s");
+}
+#endif
 
 void join_room(void)
 {

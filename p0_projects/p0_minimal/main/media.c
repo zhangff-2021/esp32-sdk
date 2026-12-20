@@ -18,6 +18,36 @@ static const char *TAG = "media";
 #define NULL_CHECK(pointer, message) \
     ESP_RETURN_ON_FALSE(pointer != NULL, -1, TAG, message)
 
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+#define SIM_CALL_SAMPLE_RATE 16000
+#define SIM_CALL_FRAME_MS 20U
+#define SIM_CALL_TONE_HZ 440U
+#define SIM_CALL_TONE_AMPLITUDE 4000
+#define SIM_CALL_LOG_INTERVAL_FRAMES 50U
+
+static volatile bool sim_call_active;
+static volatile uint32_t sim_call_uplink_frames;
+static volatile uint32_t sim_call_uplink_samples;
+static volatile uint32_t sim_call_downlink_events;
+static volatile uint32_t sim_call_first_uplink_ms;
+static volatile uint32_t sim_call_first_downlink_ms;
+static volatile uint32_t sim_call_phase;
+
+static int sim_render_event_cb(av_render_event_t event, void *ctx)
+{
+    (void)ctx;
+    if (event != AV_RENDER_EVENT_AUDIO_RENDERED) {
+        return 0;
+    }
+    sim_call_downlink_events++;
+    if (sim_call_first_downlink_ms == 0) {
+        sim_call_first_downlink_ms = (uint32_t)esp_log_timestamp();
+        ESP_LOGI(TAG, "[P2][SIM_CALL] first downlink audio render event");
+    }
+    return 0;
+}
+#endif
+
 typedef enum {
     P1_STATE_SILENT = 0,
     P1_STATE_LIVE = 1,
@@ -88,6 +118,35 @@ static esp_capture_err_t p1_source_read_frame(esp_capture_audio_src_if_t *src,
                                               esp_capture_stream_frame_t *frame)
 {
     capture_system_t *system = (capture_system_t *)src;
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+    if (sim_call_active && system->state == P1_STATE_LIVE) {
+        size_t samples = frame->size / sizeof(int16_t);
+        int16_t *out = (int16_t *)frame->data;
+        for (size_t i = 0; i < samples; ++i) {
+            uint32_t phase = sim_call_phase + i;
+            uint32_t index = (phase * SIM_CALL_TONE_HZ) / SIM_CALL_SAMPLE_RATE;
+            uint32_t table_index = index % 16U;
+            static const int16_t tone_table[16] = {
+                0, 2317, 4000, 4000, 2317, 0, -2317, -4000,
+                -4000, -2317, 0, 2317, 4000, 4000, 2317, 0
+            };
+            out[i] = tone_table[table_index];
+        }
+        sim_call_phase = (sim_call_phase + (uint32_t)samples) % SIM_CALL_SAMPLE_RATE;
+        sim_call_uplink_frames++;
+        sim_call_uplink_samples += (uint32_t)samples;
+        if (sim_call_first_uplink_ms == 0) {
+            sim_call_first_uplink_ms = (uint32_t)(esp_log_timestamp());
+        }
+        if ((sim_call_uplink_frames % SIM_CALL_LOG_INTERVAL_FRAMES) == 0) {
+            ESP_LOGI(TAG, "[P2][SIM_CALL] uplink frames=%u samples=%u elapsed_ms=%u",
+                     (unsigned)sim_call_uplink_frames,
+                     (unsigned)sim_call_uplink_samples,
+                     (unsigned)((esp_log_timestamp()) - sim_call_first_uplink_ms));
+        }
+        return ESP_CAPTURE_ERR_OK;
+    }
+#endif
     if (system->state != P1_STATE_LIVE) {
         memset(frame->data, 0, frame->size);
         system->silent_frames++;
@@ -167,6 +226,9 @@ static int build_renderer_system(void)
     };
     av_render_set_fixed_frame_info(renderer_system.av_renderer_handle, &frame_info);
 
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+    av_render_set_event_cb(renderer_system.av_renderer_handle, sim_render_event_cb, NULL);
+#endif
     return 0;
 }
 
@@ -207,3 +269,41 @@ av_render_handle_t media_get_renderer(void)
 {
     return renderer_system.av_renderer_handle;
 }
+
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+void p1_simulated_call_reset(void)
+{
+    sim_call_active = false;
+    sim_call_uplink_frames = 0;
+    sim_call_uplink_samples = 0;
+    sim_call_downlink_events = 0;
+    sim_call_first_uplink_ms = 0;
+    sim_call_first_downlink_ms = 0;
+    sim_call_phase = 0;
+}
+
+void p1_simulated_call_start(void)
+{
+    p1_simulated_call_reset();
+    sim_call_active = true;
+    ESP_LOGI(TAG, "[P2][SIM_CALL] start reason=LINK_STATE_MACHINE_TEST_ONLY frame_ms=%u",
+             (unsigned)SIM_CALL_FRAME_MS);
+}
+
+void p1_simulated_call_stop(const char *stage)
+{
+    if (!sim_call_active) {
+        return;
+    }
+    sim_call_active = false;
+    ESP_LOGI(TAG,
+             "[P2][SIM_CALL] stop stage=%s uplink_frames=%u uplink_samples=%u downlink_events=%u "
+             "first_uplink_ms=%u first_downlink_ms=%u",
+             stage != NULL ? stage : "unknown",
+             (unsigned)sim_call_uplink_frames,
+             (unsigned)sim_call_uplink_samples,
+             (unsigned)sim_call_downlink_events,
+             (unsigned)sim_call_first_uplink_ms,
+             (unsigned)sim_call_first_downlink_ms);
+}
+#endif

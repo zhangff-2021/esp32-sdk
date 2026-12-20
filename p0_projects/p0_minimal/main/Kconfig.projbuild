@@ -21,6 +21,33 @@ menu "LiveKit Example"
             Record 500 ms from the microphone and play a 440 Hz tone at startup.
             Used to validate the board-level codec wiring on real hardware.
 
+    config LK_POC_SIMULATED_WAKE
+        bool "PoC only: inject a simulated wake after room connect"
+        default n
+        help
+            Link/state-machine stability test only. It does not validate WakeNet.
+            After the room is connected and the capturer is SILENT, inject one
+            wake event into the same downstream entry used by WakeNet. Keep this
+            disabled in production builds.
+
+    config LK_POC_SIMULATED_WAKE_DELAY_MS
+        int "PoC simulated wake delay after room connect (ms)"
+        depends on LK_POC_SIMULATED_WAKE
+        default 20000
+        range 1000 120000
+        help
+            Time to keep the room connected in SILENT state before injecting the
+            simulated wake. Used only for link/state-machine stability testing.
+
+    config LK_POC_SIMULATED_CALL_DURATION_MS
+        int "PoC simulated call duration (ms)"
+        depends on LK_POC_SIMULATED_WAKE
+        default 30000
+        range 1000 300000
+        help
+            Duration from canonical agent_ready to automatic hangup. Used only
+            for link/state-machine stability testing.
+
     choice LK_EXAMPLE_CONNECTION_METHOD
         prompt "Choose room connection method"
         help
