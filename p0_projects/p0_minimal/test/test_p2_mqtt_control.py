@@ -81,10 +81,13 @@ class P2MqttControlTest(unittest.TestCase):
             "trace_id": "trace-1",
         })
         source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("bool p2_mqtt_wake_payload(")
+        end = source.index("bool p2_mqtt_publish_hangup(", start)
+        wake_body = source[start:end]
         for field in ("device_id", "wake_id", "wake_ts", "trace_id"):
-            self.assertIn('"' + field + '"', source)
+            self.assertIn('"' + field + '"', wake_body)
         for forbidden in ("session_id", "dispatch_id", "room", "identity"):
-            self.assertNotIn('"' + forbidden + '"', source)
+            self.assertNotIn('"' + forbidden + '"', wake_body)
 
     def test_suback_rejection_keeps_connection_and_uses_backoff(self):
         source = SOURCE.read_text(encoding="utf-8")

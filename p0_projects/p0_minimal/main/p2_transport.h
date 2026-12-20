@@ -42,6 +42,7 @@ typedef struct {
     char wake_id[64];
     char room[128];
     char dispatch_id[128];
+    char job_id[128];
     char agent_identity[128];
     char trace_id[128];
 } p2_current_session_t;

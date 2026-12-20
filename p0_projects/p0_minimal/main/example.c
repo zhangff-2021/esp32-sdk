@@ -111,6 +111,7 @@ static bool apply_platform_session_grant(const char *payload, size_t length,
 static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *ctx);
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx);
 static void on_mqtt_session_grant(const char *payload, size_t length, void *ctx);
+static void on_mqtt_session_ready(const char *payload, size_t length, void *ctx);
 static void on_mqtt_session_end(const char *payload, size_t length, void *ctx);
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
 static void log_sim_wake_metrics(const char *stage);
@@ -348,12 +349,19 @@ static void on_mqtt_session_grant(const char *payload, size_t length, void *ctx)
     ESP_LOGI(TAG, "[P2][MQTT] session grant accepted; state=WAIT_READY");
 }
 
-static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)
+static void on_mqtt_session_ready(const char *payload, size_t length, void *ctx)
 {
     (void)payload;
     (void)length;
     (void)ctx;
-    ESP_LOGI(TAG, "[P2][MQTT] session end received; waiting for session lifecycle wiring");
+    ESP_LOGI(TAG, "[P2][MQTT] session ready audit only; canonical source is LiveKit RPC");
+}
+
+static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)
+{
+    (void)ctx;
+    ESP_LOGI(TAG, "[P2][MQTT] session end received; closing session locally");
+    commit_session_end("session_end");
 }
 
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
@@ -621,6 +629,16 @@ static void commit_session_end(const char *stage)
         return;
     }
     leaving_room = true;
+#ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
+    if (p2_transport.session.session_id[0] != '\0') {
+        char reason[32];
+        strlcpy(reason, stage, sizeof(reason));
+        p2_mqtt_publish_hangup(P2_DEVICE_ID, p2_transport.session.wake_id,
+                               p2_transport.session.session_id, reason,
+                               (uint32_t)esp_log_timestamp(),
+                               p2_transport.session.trace_id);
+    }
+#endif
     p1_media_set_silent();
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
     p1_simulated_call_stop(stage);
@@ -693,7 +711,8 @@ void join_room(void)
 #ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
     if (media_config.mode == P2_HANDSHAKE_MODE_DIRECT) {
         esp_err_t mqtt_err = p2_mqtt_start(&media_config.mqtt, P2_DEVICE_ID, p2_mqtt_ca,
-                                           on_mqtt_session_grant, on_mqtt_session_end, NULL);
+                                           on_mqtt_session_grant, on_mqtt_session_ready,
+                                           on_mqtt_session_end, NULL);
         if (mqtt_err == ESP_OK) {
             ESP_LOGI(TAG, "[P2][MQTT] control plane start queued");
         } else {

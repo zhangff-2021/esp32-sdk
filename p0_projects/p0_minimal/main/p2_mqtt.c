@@ -19,6 +19,7 @@ static esp_mqtt_client_handle_t s_client;
 static p2_mqtt_configuration_t s_config;
 static char s_device_id[65];
 static p2_mqtt_session_grant_cb s_on_grant;
+static p2_mqtt_session_ready_cb s_on_ready;
 static p2_mqtt_session_end_cb s_on_end;
 static void *s_ctx;
 static p2_mqtt_status_t s_status;
@@ -90,6 +91,37 @@ bool p2_mqtt_wake_payload(char *out, size_t out_size, const char *device_id,
               cJSON_PrintPreallocated(root, out, (int)out_size, false);
     cJSON_Delete(root);
     return ok;
+}
+
+bool p2_mqtt_publish_hangup(const char *device_id, const char *wake_id,
+                            const char *session_id, const char *reason,
+                            uint32_t hangup_ts_ms, const char *trace_id)
+{
+    if (s_client == NULL || !s_status.connected || device_id == NULL ||
+        wake_id == NULL || session_id == NULL || reason == NULL || trace_id == NULL ||
+        strcmp(device_id, s_device_id) != 0) {
+        return false;
+    }
+    char topic[160];
+    char payload[512];
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) {
+        return false;
+    }
+    bool ok = cJSON_AddStringToObject(root, "device_id", device_id) != NULL &&
+              cJSON_AddStringToObject(root, "wake_id", wake_id) != NULL &&
+              cJSON_AddStringToObject(root, "session_id", session_id) != NULL &&
+              cJSON_AddStringToObject(root, "reason", reason) != NULL &&
+              cJSON_AddNumberToObject(root, "hangup_ts", (double)hangup_ts_ms) != NULL &&
+              cJSON_AddStringToObject(root, "trace_id", trace_id) != NULL &&
+              cJSON_PrintPreallocated(root, payload, (int)sizeof(payload), false) &&
+              p2_mqtt_topic(topic, sizeof(topic), P2_MQTT_TOPIC_HANGUP, device_id);
+    cJSON_Delete(root);
+    if (!ok) {
+        return false;
+    }
+    int msg_id = esp_mqtt_client_enqueue(s_client, topic, payload, 0, 1, 0, true);
+    return msg_id >= 0;
 }
 
 uint32_t p2_mqtt_retry_at_ms(unsigned failures, uint32_t now_ms, uint32_t random)
@@ -173,7 +205,11 @@ static void on_mqtt_event(void *arg, esp_event_base_t base, int32_t event_id, vo
             strncmp(event->topic, s_config.publish_topic, (size_t)event->topic_len) == 0) {
             break;
         }
-        if (s_on_grant != NULL &&
+        if (s_on_ready != NULL &&
+            p2_mqtt_topic_matches(event->topic, (size_t)event->topic_len,
+                                  P2_MQTT_TOPIC_SESSION_READY)) {
+            s_on_ready(event->data, (size_t)event->data_len, s_ctx);
+        } else if (s_on_grant != NULL &&
             p2_mqtt_topic_matches(event->topic, (size_t)event->topic_len,
                                   P2_MQTT_TOPIC_SESSION_GRANT)) {
             s_on_grant(event->data, (size_t)event->data_len, s_ctx);
@@ -205,6 +241,7 @@ static void on_mqtt_event(void *arg, esp_event_base_t base, int32_t event_id, vo
 esp_err_t p2_mqtt_start(const p2_mqtt_configuration_t *config, const char *device_id,
                         const char *certificate,
                         p2_mqtt_session_grant_cb on_grant,
+                        p2_mqtt_session_ready_cb on_ready,
                         p2_mqtt_session_end_cb on_end,
                         void *ctx)
 {
@@ -219,6 +256,7 @@ esp_err_t p2_mqtt_start(const p2_mqtt_configuration_t *config, const char *devic
     s_config = *config;
     strlcpy(s_device_id, device_id, sizeof(s_device_id));
     s_on_grant = on_grant;
+    s_on_ready = on_ready;
     s_on_end = on_end;
     s_ctx = ctx;
     memset(&s_status, 0, sizeof(s_status));

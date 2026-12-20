@@ -40,6 +40,7 @@ typedef struct {
 } p2_mqtt_status_t;
 
 typedef void (*p2_mqtt_session_grant_cb)(const char *payload, size_t length, void *ctx);
+typedef void (*p2_mqtt_session_ready_cb)(const char *payload, size_t length, void *ctx);
 typedef void (*p2_mqtt_session_end_cb)(const char *payload, size_t length, void *ctx);
 
 bool p2_mqtt_endpoint_valid(const char *endpoint);
@@ -50,11 +51,15 @@ uint32_t p2_mqtt_retry_at_ms(unsigned failures, uint32_t now_ms, uint32_t random
 esp_err_t p2_mqtt_start(const p2_mqtt_configuration_t *config, const char *device_id,
                         const char *certificate,
                         p2_mqtt_session_grant_cb on_grant,
+                        p2_mqtt_session_ready_cb on_ready,
                         p2_mqtt_session_end_cb on_end,
                         void *ctx);
 esp_err_t p2_mqtt_stop(void);
 bool p2_mqtt_publish_wake(const char *device_id, const char *wake_id,
                           uint32_t wake_ts_ms, const char *trace_id);
+bool p2_mqtt_publish_hangup(const char *device_id, const char *wake_id,
+                            const char *session_id, const char *reason,
+                            uint32_t hangup_ts_ms, const char *trace_id);
 esp_err_t p2_mqtt_status(p2_mqtt_status_t *status);
 
 #ifdef __cplusplus

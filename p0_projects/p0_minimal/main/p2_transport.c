@@ -76,6 +76,7 @@ bool p2_transport_begin_wake(p2_transport_state_t *state,
     copy_field(state->session.trace_id, sizeof(state->session.trace_id), wake_trace_id);
     state->session.session_id[0] = '\0';
     state->session.dispatch_id[0] = '\0';
+    state->session.job_id[0] = '\0';
     state->session.room[0] = '\0';
     state->ready_seen = false;
     state->call_state = P2_CALL_STATE_WAKING;
@@ -166,6 +167,8 @@ bool p2_transport_apply_ready(p2_transport_state_t *state,
     }
     state->call_state = P2_CALL_STATE_READY;
     state->ready_seen = true;
+    copy_field(state->session.job_id, sizeof(state->session.job_id), job_id);
+    copy_field(state->session.agent_identity, sizeof(state->session.agent_identity), agent_identity);
     state->capturer = P2_CAPTURER_LIVE;
     state->call_state = P2_CALL_STATE_IN_CALL;
     return true;
@@ -183,6 +186,7 @@ bool p2_transport_apply_hangup(p2_transport_state_t *state)
     state->session.session_id[0] = '\0';
     state->session.wake_id[0] = '\0';
     state->session.dispatch_id[0] = '\0';
+    state->session.job_id[0] = '\0';
     return true;
 }
 
