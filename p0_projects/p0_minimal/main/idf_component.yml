@@ -25,6 +25,7 @@ dependencies:
   espressif/esp-dsp:
     version: "^1.8.2"
     override_path: ../components/espressif__esp-dsp
+  espressif/mqtt: "^2.0.0"
   tempotian/media_lib_sal:
     version: "^0.9.1"
     override_path: ../components/tempotian__media_lib_sal

@@ -3,6 +3,7 @@
 #include <time.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -18,6 +19,7 @@
 #include "p2_media_config.h"
 #include "p2_handshake.h"
 #include "p2_session_grant.h"
+#include "p2_mqtt.h"
 
 #if __has_include("p2_media_local_config.h")
 #include "p2_media_local_config.h"
@@ -51,6 +53,13 @@
 #define P2_METRIC_PERIODIC_LOG_MS 5000U
 
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
+static uint32_t monotonic_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+#endif
+
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
 static bool simulated_wake_pending;
 static uint32_t simulated_wake_due_ms;
 static uint32_t room_connected_ms;
@@ -67,6 +76,10 @@ static bool wifi_was_connected;
 static const char *TAG = "livekit_example";
 static const char *allowed_ready_caller = P2_ALLOWED_READY_CALLER;
 static const char *allowed_grant_caller = "platform";
+
+#ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
+extern const char p2_mqtt_ca[] asm("_binary_p2_mqtt_ca_pem_start");
+#endif
 
 static livekit_room_handle_t room_handle;
 static char current_wake_id[64] = "";
@@ -94,6 +107,8 @@ static void clear_session_locals(void);
 static void commit_session_end(const char *stage);
 static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *ctx);
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx);
+static void on_mqtt_session_grant(const char *payload, size_t length, void *ctx);
+static void on_mqtt_session_end(const char *payload, size_t length, void *ctx);
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
 static void log_sim_wake_metrics(const char *stage);
 #endif
@@ -141,12 +156,12 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
         p2_transport_mark_room_connected(&p2_transport);
         log_memory_info("connected");
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
-        room_connected_ms = (uint32_t)esp_log_timestamp();
+        room_connected_ms = monotonic_ms();
         wifi_was_connected = true;
         if (!simulated_wake_pending && p2_transport.room_kept &&
             p2_transport.capturer == P2_CAPTURER_SILENT) {
             simulated_wake_pending = true;
-            simulated_wake_due_ms = (uint32_t)esp_log_timestamp() + P2_SIMULATED_WAKE_DELAY_MS;
+            simulated_wake_due_ms = monotonic_ms() + P2_SIMULATED_WAKE_DELAY_MS;
             ESP_LOGW(TAG,
                      "[P2][SIMULATED_WAKE] scheduled reason=LINK_STATE_MACHINE_TEST_ONLY delay_ms=%u capturer=%s",
                      (unsigned)P2_SIMULATED_WAKE_DELAY_MS,
@@ -265,10 +280,15 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
     }
     session_grant = pending_grant;
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
-    ESP_LOGI(TAG, "[P2][SIM_METRIC] session grant accepted now_ms=%u wake_ms=%u",
-             (unsigned)now_ms, (unsigned)current_wake_ts_ms);
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
-    session_grant_ms = now_ms;
+    uint32_t now_monotonic_ms = monotonic_ms();
+#else
+    uint32_t now_monotonic_ms = now_ms;
+#endif
+    ESP_LOGI(TAG, "[P2][SIM_METRIC] session grant accepted now_ms=%u monotonic_ms=%u wake_ms=%u",
+             (unsigned)now_ms, (unsigned)now_monotonic_ms, (unsigned)current_wake_ts_ms);
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+    session_grant_ms = now_monotonic_ms;
     if (simulated_wake_ms != 0) {
         ESP_LOGI(TAG, "[P2][SIM_METRIC] wake_to_session_grant_ms=%u",
                  (unsigned)(session_grant_ms - simulated_wake_ms));
@@ -277,6 +297,22 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
     ready_deadline_ms = now_ms + P2_READY_TIMEOUT_MS;
     livekit_rpc_return_ok("{\"ok\":true,\"reason\":\"OK\",\"state\":\"WAIT_READY\"}");
     log_p2_transport("session_grant");
+}
+
+static void on_mqtt_session_grant(const char *payload, size_t length, void *ctx)
+{
+    (void)payload;
+    (void)length;
+    (void)ctx;
+    ESP_LOGI(TAG, "[P2][MQTT] session grant mirror received; RPC grant remains canonical");
+}
+
+static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)
+{
+    (void)payload;
+    (void)length;
+    (void)ctx;
+    ESP_LOGI(TAG, "[P2][MQTT] session end received; waiting for session lifecycle wiring");
 }
 
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
@@ -394,8 +430,8 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     ready_deadline_ms = 0;
     p1_media_set_live();
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
-    agent_ready_ms = signal.received_at_ms;
-    live_transition_ms = (uint32_t)esp_log_timestamp();
+    agent_ready_ms = monotonic_ms();
+    live_transition_ms = monotonic_ms();
     sim_call_due_ms = live_transition_ms + P2_SIMULATED_CALL_DURATION_MS;
     p1_simulated_call_start();
     if (simulated_wake_ms != 0) {
@@ -443,7 +479,7 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
              (unsigned long)now_ms);
     current_wake_ts_ms = now_ms;
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
-    simulated_wake_ms = now_ms;
+    simulated_wake_ms = monotonic_ms();
     session_grant_ms = 0;
     agent_ready_ms = 0;
     live_transition_ms = 0;
@@ -456,6 +492,16 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
         current_wake_id[0] = '\0';
         return;
     }
+#ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
+    if (p2_mqtt_publish_wake(P2_DEVICE_ID, current_wake_id,
+                             current_wake_ts_ms, session_grant.trace_id)) {
+        ESP_LOGI(TAG, "[P2][MQTT] wake queued wake_id=%s trace_id=%s",
+                 current_wake_id, session_grant.trace_id);
+    } else {
+        ESP_LOGE(TAG, "[P2][MQTT] wake queue failed wake_id=%s trace_id=%s",
+                 current_wake_id, session_grant.trace_id);
+    }
+#endif
     ESP_LOGI(TAG,
              "[P2] wake detected word=%d model=%d wake_id=%s wake_ts=%u trace_id=%s state=WAIT_GRANT",
              wake_word_index, wakenet_model_index, current_wake_id,
@@ -485,20 +531,20 @@ void p2_monitor_task(void *arg)
         if (simulated_wake_pending && p2_transport.room_kept &&
             p2_transport.capturer == P2_CAPTURER_SILENT &&
             p2_transport.call_state == P2_CALL_STATE_IDLE &&
-            (uint32_t)esp_log_timestamp() >= simulated_wake_due_ms) {
+            monotonic_ms() >= simulated_wake_due_ms) {
             simulated_wake_pending = false;
             ESP_LOGW(TAG,
                      "[P2][SIMULATED_WAKE] inject reason=LINK_STATE_MACHINE_TEST_ONLY word=0 model=0 state=%s",
                      p2_call_state_name(p2_transport.call_state));
             handle_wake_detected(0, 0);
         }
-        if (sim_call_due_ms != 0 && (uint32_t)esp_log_timestamp() >= sim_call_due_ms) {
+        if (sim_call_due_ms != 0 && monotonic_ms() >= sim_call_due_ms) {
             sim_call_due_ms = 0;
             ESP_LOGW(TAG, "[P2][SIM_CALL] 30s timer elapsed, triggering hangup");
             leave_room();
         }
-        if ((uint32_t)esp_log_timestamp() >= last_periodic_metric_ms + P2_METRIC_PERIODIC_LOG_MS) {
-            last_periodic_metric_ms = (uint32_t)esp_log_timestamp();
+        if (monotonic_ms() >= last_periodic_metric_ms + P2_METRIC_PERIODIC_LOG_MS) {
+            last_periodic_metric_ms = monotonic_ms();
             log_sim_wake_metrics("periodic_5s");
         }
 #endif
@@ -559,7 +605,7 @@ static void log_sim_wake_metrics(const char *stage)
              "wifi_rssi=%d wifi_reconnect_count=%u",
              stage,
              (unsigned)room_connected_ms,
-             room_connected_ms != 0 ? (unsigned)((uint32_t)esp_log_timestamp() - room_connected_ms) : 0,
+             room_connected_ms != 0 ? (unsigned)(monotonic_ms() - room_connected_ms) : 0,
              (unsigned)simulated_wake_ms,
              (unsigned)session_grant_ms,
              (unsigned)agent_ready_ms,
@@ -602,6 +648,19 @@ void join_room(void)
         return;
     }
     strlcpy(current_room, media_config.room, sizeof(current_room));
+
+#ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
+    if (media_config.mode == P2_HANDSHAKE_MODE_DIRECT) {
+        esp_err_t mqtt_err = p2_mqtt_start(&media_config.mqtt, P2_DEVICE_ID, p2_mqtt_ca,
+                                           on_mqtt_session_grant, on_mqtt_session_end, NULL);
+        if (mqtt_err == ESP_OK) {
+            ESP_LOGI(TAG, "[P2][MQTT] control plane start queued");
+        } else {
+            ESP_LOGE(TAG, "[P2][MQTT] control plane start failed err=%s",
+                     esp_err_to_name(mqtt_err));
+        }
+    }
+#endif
 
 #ifdef CONFIG_LK_P2_USE_DIRECT_LIVEKIT
     p2_transport_state_init(&p2_transport, P2_TRANSPORT_DIRECT_LIVEKIT, "trace-boot");

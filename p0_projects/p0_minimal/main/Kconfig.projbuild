@@ -7,6 +7,15 @@ menu "LiveKit Example"
             Enable the P2 Direct LiveKit transport adapter. Keep disabled by
             default so gateway remains the rollback/production path.
 
+    config LK_P2_USE_MQTT_CONTROL
+        bool "Use MQTT 3.1.1 direct control plane (P2 PoC)"
+        default n
+        depends on LK_P2_USE_DIRECT_LIVEKIT
+        help
+            Connect to the device-server MQTT control plane using the credentials
+            returned by handshake. Keep disabled by default; gateway remains the
+            production path.
+
     config LK_EXAMPLE_CODEC_BOARD_TYPE
         string "Codec board type"
         default "DUMMY_CODEC_BOARD"
