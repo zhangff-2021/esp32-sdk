@@ -105,6 +105,9 @@ static uint32_t ready_deadline_ms;
 static void log_p2_transport(const char *stage);
 static void clear_session_locals(void);
 static void commit_session_end(const char *stage);
+static bool apply_platform_session_grant(const char *payload, size_t length,
+                                         const char *caller,
+                                         char *reason_out, size_t reason_size);
 static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *ctx);
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx);
 static void on_mqtt_session_grant(const char *payload, size_t length, void *ctx);
@@ -215,23 +218,31 @@ static bool copy_json_string(const cJSON *object, const char *key, char *out, si
     return true;
 }
 
-static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *ctx)
+static bool apply_platform_session_grant(const char *payload, size_t length,
+                                         const char *caller,
+                                         char *reason_out, size_t reason_size)
 {
-    (void)ctx;
-    if (invocation == NULL || invocation->caller_identity == NULL ||
-        strcmp(invocation->caller_identity, allowed_grant_caller) != 0) {
-        livekit_rpc_return_error("UNAUTHORIZED_GRANT_CALLER");
-        return;
+    if (reason_out != NULL && reason_size > 0) {
+        reason_out[0] = '\0';
     }
-    const char *payload = invocation != NULL ? invocation->payload : NULL;
-    if (payload == NULL) {
-        livekit_rpc_return_error("Missing grant payload");
-        return;
+    if (caller == NULL || strcmp(caller, allowed_grant_caller) != 0) {
+        if (reason_out != NULL && reason_size > 0) {
+            strlcpy(reason_out, "UNAUTHORIZED_GRANT_CALLER", reason_size);
+        }
+        return false;
+    }
+    if (payload == NULL || length == 0) {
+        if (reason_out != NULL && reason_size > 0) {
+            strlcpy(reason_out, "Missing grant payload", reason_size);
+        }
+        return false;
     }
     cJSON *root = cJSON_Parse(payload);
     if (root == NULL) {
-        livekit_rpc_return_error("Invalid grant JSON");
-        return;
+        if (reason_out != NULL && reason_size > 0) {
+            strlcpy(reason_out, "Invalid grant JSON", reason_size);
+        }
+        return false;
     }
     p2_session_grant_t candidate;
     p2_session_grant_clear(&candidate);
@@ -250,8 +261,10 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
     }
     cJSON_Delete(root);
     if (!parsed) {
-        livekit_rpc_return_error("Invalid session grant");
-        return;
+        if (reason_out != NULL && reason_size > 0) {
+            strlcpy(reason_out, "Invalid session grant", reason_size);
+        }
+        return false;
     }
 
     uint32_t now_sec = (uint32_t)time(NULL);
@@ -262,8 +275,10 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
     if (reason != P2_SESSION_GRANT_REASON_OK) {
         ESP_LOGE(TAG, "[P2] session grant rejected reason=%s trace_id=%s",
                  p2_session_grant_reason_name(reason), candidate.trace_id);
-        livekit_rpc_return_error((char *)p2_session_grant_reason_name(reason));
-        return;
+        if (reason_out != NULL && reason_size > 0) {
+            strlcpy(reason_out, p2_session_grant_reason_name(reason), reason_size);
+        }
+        return false;
     }
     bool accepted = p2_transport_apply_session_grant(&p2_transport,
                                                      candidate.session_id,
@@ -275,8 +290,10 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
                                                      candidate.trace_id);
     if (!accepted) {
         p2_session_grant_clear(&pending_grant);
-        livekit_rpc_return_error("GRANT_NOT_ACCEPTED");
-        return;
+        if (reason_out != NULL && reason_size > 0) {
+            strlcpy(reason_out, "GRANT_NOT_ACCEPTED", reason_size);
+        }
+        return false;
     }
     session_grant = pending_grant;
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
@@ -295,16 +312,35 @@ static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *c
     }
 #endif
     ready_deadline_ms = now_ms + P2_READY_TIMEOUT_MS;
-    livekit_rpc_return_ok("{\"ok\":true,\"reason\":\"OK\",\"state\":\"WAIT_READY\"}");
     log_p2_transport("session_grant");
+    return true;
+}
+
+static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *ctx)
+{
+    (void)ctx;
+    char reason[64];
+    const char *caller = invocation != NULL ? invocation->caller_identity : NULL;
+    const char *payload = invocation != NULL ? invocation->payload : NULL;
+    if (!apply_platform_session_grant(payload,
+                                      payload != NULL ? strlen(payload) : 0,
+                                      caller, reason, sizeof(reason))) {
+        livekit_rpc_return_error(reason[0] != '\0' ? reason : "Invalid session grant");
+        return;
+    }
+    livekit_rpc_return_ok("{\"ok\":true,\"reason\":\"OK\",\"state\":\"WAIT_READY\"}");
 }
 
 static void on_mqtt_session_grant(const char *payload, size_t length, void *ctx)
 {
-    (void)payload;
-    (void)length;
     (void)ctx;
-    ESP_LOGI(TAG, "[P2][MQTT] session grant mirror received; RPC grant remains canonical");
+    char reason[64];
+    if (!apply_platform_session_grant(payload, length, allowed_grant_caller,
+                                      reason, sizeof(reason))) {
+        ESP_LOGE(TAG, "[P2][MQTT] session grant rejected reason=%s", reason);
+        return;
+    }
+    ESP_LOGI(TAG, "[P2][MQTT] session grant accepted; state=WAIT_READY");
 }
 
 static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)

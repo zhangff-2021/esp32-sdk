@@ -37,6 +37,17 @@ static uint32_t now_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+static bool p2_mqtt_topic_matches(const char *topic, size_t topic_len, const char *pattern)
+{
+    char expected[160];
+    if (topic == NULL || pattern == NULL || !p2_mqtt_topic(expected, sizeof(expected),
+                                                           pattern, s_device_id)) {
+        return false;
+    }
+    size_t expected_len = strlen(expected);
+    return topic_len == expected_len && strncmp(topic, expected, expected_len) == 0;
+}
+
 bool p2_mqtt_endpoint_valid(const char *endpoint)
 {
     return endpoint != NULL && strncmp(endpoint, "mqtts://", 8) == 0 && endpoint[8] != '\0';
@@ -162,11 +173,13 @@ static void on_mqtt_event(void *arg, esp_event_base_t base, int32_t event_id, vo
             strncmp(event->topic, s_config.publish_topic, (size_t)event->topic_len) == 0) {
             break;
         }
-        if (event->topic != NULL && event->data != NULL && s_on_grant != NULL &&
-            strstr(event->topic, "session/grant") != NULL) {
+        if (s_on_grant != NULL &&
+            p2_mqtt_topic_matches(event->topic, (size_t)event->topic_len,
+                                  P2_MQTT_TOPIC_SESSION_GRANT)) {
             s_on_grant(event->data, (size_t)event->data_len, s_ctx);
-        } else if (event->topic != NULL && event->data != NULL && s_on_end != NULL &&
-                   strstr(event->topic, "session/end") != NULL) {
+        } else if (s_on_end != NULL &&
+                   p2_mqtt_topic_matches(event->topic, (size_t)event->topic_len,
+                                         P2_MQTT_TOPIC_SESSION_END)) {
             s_on_end(event->data, (size_t)event->data_len, s_ctx);
         }
         break;

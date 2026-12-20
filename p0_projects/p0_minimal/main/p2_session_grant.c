@@ -51,9 +51,11 @@ p2_session_grant_reason_t p2_session_grant_apply(p2_session_grant_t *grant,
         !grant_string_set(candidate->dispatch_id) ||
         !grant_string_set(candidate->room) ||
         !grant_string_set(candidate->identity) ||
-        !grant_string_set(candidate->trace_id) ||
-        candidate->expires_at == 0 || candidate->expires_at <= now_sec) {
+        !grant_string_set(candidate->trace_id) || candidate->expires_at == 0) {
         return P2_SESSION_GRANT_REASON_BAD_PAYLOAD;
+    }
+    if (candidate->expires_at <= now_sec) {
+        return P2_SESSION_GRANT_REASON_EXPIRED;
     }
     if (!grant_string_equal(candidate->device_id, expected_device_id)) {
         return P2_SESSION_GRANT_REASON_DEVICE_MISMATCH;

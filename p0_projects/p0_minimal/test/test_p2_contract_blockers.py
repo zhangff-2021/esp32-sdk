@@ -115,7 +115,11 @@ class P2ContractBlockerTest(unittest.TestCase):
             self.assertIn(field, EXAMPLE)
 
     def test_grant_expiry_uses_server_unix_seconds(self):
-        body = self.function_body("static void on_session_grant(const livekit_rpc_invocation_t *invocation, void *ctx)\n{")
+        body = self.function_body(
+            "static bool apply_platform_session_grant(const char *payload, size_t length,\n"
+            "                                         const char *caller,\n"
+            "                                         char *reason_out, size_t reason_size)\n{"
+        )
         self.assertIn('"expires_at"', body)
         self.assertIn("time(NULL)", body)
         self.assertNotIn("p2_session_grant_apply", body.split("time(NULL)", 1)[0].split('"expires_at"', 1)[0])
