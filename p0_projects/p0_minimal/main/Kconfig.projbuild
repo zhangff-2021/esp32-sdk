@@ -30,6 +30,15 @@ menu "LiveKit Example"
             Record 500 ms from the microphone and play a 440 Hz tone at startup.
             Used to validate the board-level codec wiring on real hardware.
 
+    config LK_P2_AFE_REF_CHANNEL_MASK
+        int "AFE AEC reference physical mic mask"
+        default 2
+        range 0 3
+        help
+            Physical ES7210 mic mask used as the AFE AEC reference. VoCat v1.2
+            uses MIC3 (mask 2) as the hardware playback loopback. Change only
+            for board bring-up A/B testing; wrong values suppress WakeNet.
+
     config LK_POC_SIMULATED_WAKE
         bool "PoC only: inject a simulated wake after room connect"
         default n

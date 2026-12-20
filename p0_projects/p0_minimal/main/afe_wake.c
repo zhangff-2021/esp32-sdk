@@ -25,6 +25,11 @@ static const char *TAG = "afe_wake";
 #define AFE_WAKE_FETCH_STACK      (6 * 1024)
 #define AFE_WAKE_RB_SIZE          (512 * 1024)
 #define AFE_WAKE_COOLDOWN_MS      3000
+#define AFE_WAKE_MIC_GAIN_DB      30.0f
+#define AFE_WAKE_REF_GAIN_DB      30.0f
+#ifndef CONFIG_LK_P2_AFE_REF_CHANNEL_MASK
+#define CONFIG_LK_P2_AFE_REF_CHANNEL_MASK 2
+#endif
 
 static const esp_afe_sr_iface_t *s_afe_iface;
 static void *s_afe_data;
@@ -63,20 +68,40 @@ static void feed_task(void *arg)
     }
 
     esp_codec_dev_handle_t record = get_record_handle();
-    if (record == NULL) {
-        ESP_LOGE(TAG, "record handle unavailable; codec_board init required");
+    esp_codec_dev_sample_info_t fs = {
+        .sample_rate = AFE_WAKE_SAMPLE_RATE,
+        .bits_per_sample = 16,
+        .channel = 4,
+        .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1),
+    };
+    esp_err_t err = record != NULL ? esp_codec_dev_open(record, &fs) : ESP_FAIL;
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "record open failed: %s", esp_err_to_name(err));
         free(buffer);
         s_running = false;
         vTaskDelete(NULL);
         return;
     }
+    err = esp_codec_dev_set_in_channel_gain(
+        record, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), AFE_WAKE_MIC_GAIN_DB);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "set mic gain failed: %s", esp_err_to_name(err));
+    }
+    err = esp_codec_dev_set_in_channel_gain(
+        record, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(CONFIG_LK_P2_AFE_REF_CHANNEL_MASK),
+        AFE_WAKE_REF_GAIN_DB);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "set reference gain failed: %s", esp_err_to_name(err));
+    }
     ESP_LOGI(TAG,
-             "feed task started: chunksize=%d bytes=%u input=%s slot0=mic slot1=hardware reference; "
-             "reusing codec_board record handle",
-             s_feed_chunksize, (unsigned)input_bytes, AFE_WAKE_INPUT_FORMAT);
+             "feed task started: chunksize=%d bytes=%u input=%s channels=%d sample_rate=%d "
+             "slot0=mic slot1=hardware_reference ref_gain_mask=%d mic_gain_db=%.1f ref_gain_db=%.1f",
+             s_feed_chunksize, (unsigned)input_bytes, AFE_WAKE_INPUT_FORMAT,
+             AFE_WAKE_INPUT_CHANNELS, AFE_WAKE_SAMPLE_RATE,
+             CONFIG_LK_P2_AFE_REF_CHANNEL_MASK, AFE_WAKE_MIC_GAIN_DB, AFE_WAKE_REF_GAIN_DB);
 
     while (s_running) {
-        esp_err_t err = esp_codec_dev_read(record, buffer, input_bytes);
+        err = esp_codec_dev_read(record, buffer, input_bytes);
         if (err == ESP_OK) {
             s_feed_frames++;
             uint32_t feed_count = ++s_feed_count;
@@ -135,6 +160,7 @@ static void feed_task(void *arg)
         }
     }
 
+    esp_codec_dev_close(record);
     free(buffer);
     ESP_LOGI(TAG, "feed task exited");
     vTaskDelete(NULL);
