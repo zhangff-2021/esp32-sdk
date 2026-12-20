@@ -293,8 +293,9 @@ esp_err_t afe_wake_init(void)
     ESP_LOGI(TAG, "AFE ready: feed_chunksize=%d channels=%d fetch_chunksize=%d",
              s_feed_chunksize, feed_channels, s_fetch_chunksize);
     ESP_LOGI(TAG, "AFE input diagnostics: format=%s channels=%d sample_rate=%d "
-             "source=ES7210_TDM slot0=mic slot1=reference aec=FD_LOW_COST filter=4",
-             AFE_WAKE_INPUT_FORMAT, feed_channels, AFE_WAKE_SAMPLE_RATE);
+             "source=ES7210_TDM slot0=mic slot1=reference aec=FD_LOW_COST filter=%d",
+             AFE_WAKE_INPUT_FORMAT, feed_channels, AFE_WAKE_SAMPLE_RATE,
+             cfg->aec_filter_length);
     if (s_feed_chunksize <= 0 || feed_channels != AFE_WAKE_INPUT_CHANNELS) {
         ESP_LOGE(TAG, "AFE geometry mismatch: chunksize=%d channels=%d",
                  s_feed_chunksize, feed_channels);

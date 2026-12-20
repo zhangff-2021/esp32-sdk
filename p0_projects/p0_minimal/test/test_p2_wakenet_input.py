@@ -9,7 +9,6 @@ MAIN = ROOT / "main"
 AFE_SOURCE = (MAIN / "afe_wake.c").read_text(encoding="utf-8")
 BOARD_SOURCE = (MAIN / "board.c").read_text(encoding="utf-8")
 KCONFIG = (MAIN / "Kconfig.projbuild").read_text(encoding="utf-8")
-EXAMPLE_SOURCE = (MAIN / "example.c").read_text(encoding="utf-8")
 SDKCONFIG_DEFAULTS = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
 
 
