@@ -72,6 +72,12 @@ class P2MediaConfigTest(unittest.TestCase):
         self.assertNotIn("now_sec >= config->expires_in", source)
         self.assertEqual(numeric_define("P2_MEDIA_CACHE_TTL_SEC"), 43200)
         self.assertEqual(numeric_define("P2_MEDIA_CACHE_HARD_LIMIT_SEC"), 46800)
+        self.assertEqual(numeric_define("P2_MEDIA_SCHEMA_VERSION"), 2)
+
+    def test_static_media_bypass_keeps_direct_mode(self):
+        source = self.media_source()
+        static_parse = source.split("bool p2_media_config_use_static(", 1)[1]
+        self.assertIn("output->mode = P2_HANDSHAKE_MODE_DIRECT", static_parse)
 
     def test_cache_persists_through_nvs_blob(self):
         source = SOURCE.read_text(encoding="utf-8")

@@ -294,6 +294,7 @@ bool p2_media_config_use_static(p2_media_config_t *output)
 #endif
     output->acquired_at_sec = (uint32_t)time(NULL);
     output->schema_version = P2_MEDIA_SCHEMA_VERSION;
+    output->mode = P2_HANDSHAKE_MODE_DIRECT;
     return true;
 #else
     (void)output;
