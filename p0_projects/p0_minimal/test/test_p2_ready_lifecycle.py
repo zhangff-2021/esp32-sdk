@@ -46,6 +46,7 @@ class P2ReadyLifecycleTest(unittest.TestCase):
         )
         self.assertIn("commit_session_end", body)
         self.assertIn('"session_end"', body)
+        self.assertIn("commit_session_end_ex(\"session_end\", false)", body)
         self.assertIn("room_kept=%d", EXAMPLE)
         hangup_body = self.function_body(TRANSPORT_SOURCE, "bool p2_transport_apply_hangup(p2_transport_state_t *state)\n{")
         self.assertNotIn("room_kept = false", hangup_body)
@@ -72,6 +73,15 @@ class P2ReadyLifecycleTest(unittest.TestCase):
         self.assertIn("sessionReadyTopic", ORCHESTRATOR_SOURCE)
         self.assertIn("jobId", ORCHESTRATOR_SOURCE)
         self.assertIn("dispatchId", ORCHESTRATOR_SOURCE)
+
+    def test_ready_uses_wake_time_and_validates_model_ready(self):
+        ready_body = self.function_body(
+            EXAMPLE,
+            "static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)\n{",
+        )
+        self.assertIn("current_wake_ts_ms != 0", ready_body)
+        self.assertIn("signal.received_at_ms > current_wake_ts_ms + p1_ready_window_ms", ready_body)
+        self.assertIn('"model_ready_at"', ready_body)
 
 
 if __name__ == "__main__":

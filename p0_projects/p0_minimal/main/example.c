@@ -105,6 +105,7 @@ static uint32_t ready_deadline_ms;
 static void log_p2_transport(const char *stage);
 static void clear_session_locals(void);
 static void commit_session_end(const char *stage);
+static void commit_session_end_ex(const char *stage, bool publish_hangup);
 static bool apply_platform_session_grant(const char *payload, size_t length,
                                          const char *caller,
                                          char *reason_out, size_t reason_size);
@@ -361,7 +362,7 @@ static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)
 {
     (void)ctx;
     ESP_LOGI(TAG, "[P2][MQTT] session end received; closing session locally");
-    commit_session_end("session_end");
+    commit_session_end_ex("session_end", false);
 }
 
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
@@ -398,6 +399,11 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
                   copy_json_string(root, "agent_identity", agent_identity, sizeof(agent_identity)) &&
                   copy_json_string(root, "model_ready_at", model_ready_at, sizeof(model_ready_at)) &&
                   copy_json_string(root, "trace_id", request_trace_id, sizeof(request_trace_id));
+    const cJSON *model_ready_at_json = cJSON_GetObjectItemCaseSensitive(root, "model_ready_at");
+    if (!cJSON_IsString(model_ready_at_json) || model_ready_at_json->valuestring == NULL ||
+        model_ready_at_json->valuestring[0] == '\0') {
+        parsed = false;
+    }
     cJSON_Delete(root);
     if (!parsed) {
         livekit_rpc_return_error("Invalid ready payload");
@@ -414,7 +420,7 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
         .session_id = session_grant.session_id,
         .wake_id = session_grant.wake_id,
         .room = session_grant.room,
-        .wake_ms = (uint32_t)esp_log_timestamp()
+        .wake_ms = current_wake_ts_ms != 0 ? current_wake_ts_ms : (uint32_t)esp_log_timestamp()
     };
     uint32_t now_ms = signal.received_at_ms;
     bool fields_match = p2_transport_ready_fields_match(session_id, wake_id, room,
@@ -423,7 +429,8 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
                                                         allowed_ready_caller);
     bool valid = fields_match && p1_ready_accept(&signal, &session, now_ms);
     bool duplicate = p1_ready_is_duplicate(&signal, &accepted_signal);
-    bool stale = !valid && signal.received_at_ms > session.wake_ms + p1_ready_window_ms;
+    bool stale = !valid && current_wake_ts_ms != 0 &&
+                 signal.received_at_ms > current_wake_ts_ms + p1_ready_window_ms;
     bool authorized = invocation != NULL && invocation->caller_identity != NULL &&
                       strcmp(invocation->caller_identity, allowed_ready_caller) == 0 &&
                       strcmp(agent_identity, allowed_ready_caller) == 0;
@@ -623,14 +630,13 @@ static void clear_session_locals(void)
 #endif
 }
 
-static void commit_session_end(const char *stage)
+static void commit_session_end_ex(const char *stage, bool publish_hangup)
 {
     if (!accepted_ready && p2_transport.call_state == P2_CALL_STATE_IDLE) {
         return;
     }
-    leaving_room = true;
 #ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
-    if (p2_transport.session.session_id[0] != '\0') {
+    if (publish_hangup && p2_transport.session.session_id[0] != '\0') {
         char reason[32];
         strlcpy(reason, stage, sizeof(reason));
         p2_mqtt_publish_hangup(P2_DEVICE_ID, p2_transport.session.wake_id,
@@ -648,6 +654,11 @@ static void commit_session_end(const char *stage)
     log_p2_transport(stage);
     logMemoryAndStacks(stage);
     leaving_room = false;
+}
+
+static void commit_session_end(const char *stage)
+{
+    commit_session_end_ex(stage, true);
 }
 
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
