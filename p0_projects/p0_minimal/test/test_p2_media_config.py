@@ -37,9 +37,11 @@ class P2MediaConfigTest(unittest.TestCase):
     def test_gateway_response_seam_is_preserved_without_media(self):
         source = (MAIN / "p2_handshake.c").read_text(encoding="utf-8")
         config_source = self.media_source()
+        header_source = HEADER.read_text(encoding="utf-8")
         self.assertIn('"websocket"', config_source)
-        self.assertIn("P2_HANDSHAKE_MODE_GATEWAY", source)
-        self.assertIn("P2_HANDSHAKE_MODE_DIRECT", source)
+        self.assertIn("P2_HANDSHAKE_MODE_GATEWAY", header_source)
+        self.assertIn("P2_HANDSHAKE_MODE_DIRECT", header_source)
+        self.assertIn("output->mode == P2_HANDSHAKE_MODE_DIRECT", source)
         self.assertNotIn("response.media", source)
         self.assertNotIn("response->media", source)
         gateway_parse = self.media_source().split("bool p2_media_config_parse_gateway(", 1)[1]

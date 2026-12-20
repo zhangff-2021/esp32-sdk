@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "esp_err.h"
 #include "p2_media_config.h"
 
 #ifdef __cplusplus

@@ -17,9 +17,6 @@
 
 static const char *TAG = "p2_handshake";
 
-#define P2_HANDSHAKE_MODE_DIRECT "direct"
-#define P2_HANDSHAKE_MODE_GATEWAY "gateway"
-
 #ifndef P2_HANDSHAKE_URL
 #define P2_HANDSHAKE_URL "https://119.29.215.114/api/device/v1/handshake"
 #endif
