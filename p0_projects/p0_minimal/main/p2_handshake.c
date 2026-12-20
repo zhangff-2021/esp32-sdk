@@ -17,6 +17,9 @@
 
 static const char *TAG = "p2_handshake";
 
+#define P2_HANDSHAKE_MODE_DIRECT "direct"
+#define P2_HANDSHAKE_MODE_GATEWAY "gateway"
+
 #ifndef P2_HANDSHAKE_URL
 #define P2_HANDSHAKE_URL "https://119.29.215.114/api/device/v1/handshake"
 #endif
@@ -95,7 +98,16 @@ bool p2_handshake_fetch_media(p2_media_config_t *output)
             break;
         }
         if (read == 0) {
-            ok = p2_media_config_parse(response, used, P2_DEVICE_ID, output);
+            p2_handshake_shape_t shape = p2_handshake_detect_shape(response, used);
+            if (shape == P2_HANDSHAKE_SHAPE_DIRECT) {
+                ok = p2_media_config_parse(response, used, P2_DEVICE_ID, output);
+            } else if (shape == P2_HANDSHAKE_SHAPE_GATEWAY) {
+                ok = p2_media_config_parse_gateway(response, used, P2_DEVICE_ID, output);
+            } else {
+                ESP_LOGE(TAG, "handshake shape rejected: %s",
+                         p2_handshake_shape_name(shape));
+                ok = false;
+            }
             break;
         }
         if (!append_response(response, P2_HANDSHAKE_RESPONSE_MAX, &used, chunk, read)) {
@@ -104,9 +116,13 @@ bool p2_handshake_fetch_media(p2_media_config_t *output)
     }
     free(response);
     esp_http_client_cleanup(client);
-    if (ok) {
+    if (ok && output->mode == P2_HANDSHAKE_MODE_DIRECT) {
         output->acquired_at_sec = (uint32_t)time(NULL);
         p2_media_config_cache_save(output);
+        ESP_LOGI(TAG, "handshake ready mode=%s room=%s identity=%s",
+                 p2_handshake_mode_name(output->mode), output->room, output->identity);
+    } else if (ok) {
+        ESP_LOGI(TAG, "handshake ready mode=%s", p2_handshake_mode_name(output->mode));
     }
     return ok;
 }

@@ -39,11 +39,57 @@ static bool copy_string(const cJSON *root, const char *key, char *out, size_t ou
     return true;
 }
 
+static bool parse_mqtt_config(const cJSON *root, p2_mqtt_configuration_t *output)
+{
+    if (root == NULL || output == NULL) {
+        return false;
+    }
+    return copy_string(root, "endpoint", output->endpoint, sizeof(output->endpoint)) &&
+           copy_string(root, "client_id", output->client_id, sizeof(output->client_id)) &&
+           copy_string(root, "username", output->username, sizeof(output->username)) &&
+           copy_string(root, "password", output->password, sizeof(output->password)) &&
+           copy_string(root, "publish_topic", output->publish_topic, sizeof(output->publish_topic)) &&
+           copy_string(root, "subscribe_topic", output->subscribe_topic, sizeof(output->subscribe_topic));
+}
+
+p2_handshake_shape_t p2_handshake_detect_shape(const char *json, size_t length)
+{
+    if (json == NULL) {
+        return P2_HANDSHAKE_SHAPE_INVALID;
+    }
+    cJSON *root = cJSON_ParseWithLength(json, length);
+    if (root == NULL) {
+        return P2_HANDSHAKE_SHAPE_INVALID;
+    }
+    const cJSON *transport = cJSON_GetObjectItemCaseSensitive(root, "transport");
+    const cJSON *media = cJSON_GetObjectItemCaseSensitive(root, "media");
+    const cJSON *websocket = cJSON_GetObjectItemCaseSensitive(root, "websocket");
+    bool media_present = cJSON_IsObject(media);
+    bool websocket_present = cJSON_IsObject(websocket);
+    p2_handshake_shape_t shape = P2_HANDSHAKE_SHAPE_INVALID;
+    if (!cJSON_IsObject(transport)) {
+        goto done;
+    }
+    if (media_present && websocket_present) {
+        shape = P2_HANDSHAKE_SHAPE_MIXED;
+    } else if (media_present) {
+        shape = P2_HANDSHAKE_SHAPE_DIRECT;
+    } else if (websocket_present) {
+        shape = P2_HANDSHAKE_SHAPE_GATEWAY;
+    }
+done:
+    cJSON_Delete(root);
+    return shape;
+}
+
 bool p2_media_config_parse(const char *json, size_t length,
                            const char *expected_device_id,
                            p2_media_config_t *output)
 {
     if (json == NULL || expected_device_id == NULL || output == NULL) {
+        return false;
+    }
+    if (p2_handshake_detect_shape(json, length) != P2_HANDSHAKE_SHAPE_DIRECT) {
         return false;
     }
     cJSON *root = cJSON_ParseWithLength(json, length);
@@ -52,7 +98,8 @@ bool p2_media_config_parse(const char *json, size_t length,
     }
     const cJSON *transport = cJSON_GetObjectItemCaseSensitive(root, "transport");
     const cJSON *media = cJSON_GetObjectItemCaseSensitive(root, "media");
-    if (!cJSON_IsObject(transport) || !cJSON_IsObject(media)) {
+    const cJSON *mqtt = cJSON_GetObjectItemCaseSensitive(root, "mqtt");
+    if (!cJSON_IsObject(transport) || !cJSON_IsObject(media) || !cJSON_IsObject(mqtt)) {
         cJSON_Delete(root);
         return false;
     }
@@ -74,12 +121,51 @@ bool p2_media_config_parse(const char *json, size_t length,
               copy_string(media, "capturer_mode", capturer_mode, sizeof(capturer_mode)) &&
               strcmp(audio_track, "mic") == 0 && strcmp(capturer_mode, "SILENT") == 0 &&
               cJSON_IsNumber(expires_in) && expires_in->valueint > 0;
+    ok = ok && parse_mqtt_config(mqtt, &parsed.mqtt);
     if (ok) {
         strlcpy(parsed.device_id, expected_device_id, sizeof(parsed.device_id));
         parsed.expires_in = (uint32_t)expires_in->valueint;
         parsed.acquired_at_sec = 0;
         parsed.schema_version = P2_MEDIA_SCHEMA_VERSION;
+        parsed.mode = P2_HANDSHAKE_MODE_DIRECT;
         *output = parsed;
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+bool p2_media_config_parse_gateway(const char *json, size_t length,
+                                   const char *expected_device_id,
+                                   p2_media_config_t *output)
+{
+    if (json == NULL || expected_device_id == NULL || output == NULL) {
+        return false;
+    }
+    if (p2_handshake_detect_shape(json, length) != P2_HANDSHAKE_SHAPE_GATEWAY) {
+        return false;
+    }
+    cJSON *root = cJSON_ParseWithLength(json, length);
+    if (root == NULL) {
+        return false;
+    }
+    const cJSON *mqtt = cJSON_GetObjectItemCaseSensitive(root, "mqtt");
+    const cJSON *websocket = cJSON_GetObjectItemCaseSensitive(root, "websocket");
+    const cJSON *expires_in = cJSON_GetObjectItemCaseSensitive(websocket, "expires_in");
+    char token[4096];
+    char url[257];
+    p2_mqtt_configuration_t parsed_mqtt;
+    memset(&parsed_mqtt, 0, sizeof(parsed_mqtt));
+    bool ok = cJSON_IsObject(mqtt) && cJSON_IsObject(websocket) &&
+              parse_mqtt_config(mqtt, &parsed_mqtt) &&
+              copy_string(websocket, "token", token, sizeof(token)) &&
+              copy_string(websocket, "url", url, sizeof(url)) &&
+              cJSON_IsNumber(expires_in) && expires_in->valueint > 0;
+    if (ok) {
+        memset(output, 0, sizeof(*output));
+        strlcpy(output->device_id, expected_device_id, sizeof(output->device_id));
+        output->mqtt = parsed_mqtt;
+        output->mode = P2_HANDSHAKE_MODE_GATEWAY;
+        output->schema_version = P2_MEDIA_SCHEMA_VERSION;
     }
     cJSON_Delete(root);
     return ok;
@@ -91,7 +177,8 @@ p2_media_config_status_t p2_media_config_validate(const p2_media_config_t *confi
 {
     if (config == NULL || expected_device_id == NULL ||
         config->token[0] == '\0' || config->room[0] == '\0' ||
-        config->identity[0] == '\0' || config->endpoint[0] == '\0') {
+        config->identity[0] == '\0' || config->endpoint[0] == '\0' ||
+        config->mode != P2_HANDSHAKE_MODE_DIRECT) {
         return P2_MEDIA_CONFIG_INVALID;
     }
     if (config->schema_version != P2_MEDIA_SCHEMA_VERSION ||
@@ -237,5 +324,26 @@ const char *p2_media_config_status_name(p2_media_config_status_t status)
         case P2_MEDIA_CONFIG_EXPIRED: return "EXPIRED";
         case P2_MEDIA_CONFIG_REFRESH_DUE: return "REFRESH_DUE";
         default: return "UNKNOWN";
+    }
+}
+
+const char *p2_handshake_mode_name(p2_handshake_mode_t mode)
+{
+    switch (mode) {
+        case P2_HANDSHAKE_MODE_DIRECT: return "DIRECT";
+        case P2_HANDSHAKE_MODE_GATEWAY: return "GATEWAY";
+        case P2_HANDSHAKE_MODE_UNKNOWN:
+        default: return "UNKNOWN";
+    }
+}
+
+const char *p2_handshake_shape_name(p2_handshake_shape_t shape)
+{
+    switch (shape) {
+        case P2_HANDSHAKE_SHAPE_DIRECT: return "DIRECT";
+        case P2_HANDSHAKE_SHAPE_GATEWAY: return "GATEWAY";
+        case P2_HANDSHAKE_SHAPE_MIXED: return "MIXED";
+        case P2_HANDSHAKE_SHAPE_INVALID:
+        default: return "INVALID";
     }
 }

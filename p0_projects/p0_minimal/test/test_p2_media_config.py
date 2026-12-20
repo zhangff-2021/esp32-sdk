@@ -19,6 +19,52 @@ def numeric_define(name: str) -> int:
 
 
 class P2MediaConfigTest(unittest.TestCase):
+    @staticmethod
+    def media_source() -> str:
+        return SOURCE.read_text(encoding="utf-8")
+
+    def test_direct_response_does_not_require_websocket_and_parses_mqtt(self):
+        source = self.media_source()
+        self.assertIn("p2_mqtt_configuration_t", source)
+        for field in ("endpoint", "client_id", "username", "password", "publish_topic", "subscribe_topic"):
+            self.assertIn('"' + field + '"', source)
+        direct_parse = source.split("bool p2_media_config_parse(", 1)[1].split("bool p2_media_config_parse_gateway(", 1)[0]
+        self.assertNotIn("websocket", direct_parse)
+        self.assertIn("parsed.mode = P2_HANDSHAKE_MODE_DIRECT", direct_parse)
+        self.assertIn('strcmp(mode, "direct") == 0', direct_parse)
+        self.assertIn('strcmp(impl, "sdk") == 0', direct_parse)
+
+    def test_gateway_response_seam_is_preserved_without_media(self):
+        source = (MAIN / "p2_handshake.c").read_text(encoding="utf-8")
+        config_source = self.media_source()
+        self.assertIn('"websocket"', config_source)
+        self.assertIn("P2_HANDSHAKE_MODE_GATEWAY", source)
+        self.assertIn("P2_HANDSHAKE_MODE_DIRECT", source)
+        self.assertNotIn("response.media", source)
+        self.assertNotIn("response->media", source)
+        gateway_parse = self.media_source().split("bool p2_media_config_parse_gateway(", 1)[1]
+        self.assertIn('"expires_in"', gateway_parse)
+        self.assertIn('"url"', gateway_parse)
+
+    def test_direct_gateway_shape_conflicts_are_rejected(self):
+        source = self.media_source()
+        self.assertIn("P2_HANDSHAKE_SHAPE_MIXED", source)
+        self.assertIn("websocket_present", source)
+        self.assertIn("media_present", source)
+        self.assertIn("P2_HANDSHAKE_SHAPE_INVALID", source)
+
+    def test_handshake_logs_never_emit_secret_material(self):
+        source = (MAIN / "p2_handshake.c").read_text(encoding="utf-8")
+        log_lines = [line for line in source.splitlines() if "ESP_LOG" in line]
+        log_source = "\n".join(log_lines)
+        for forbidden in (
+            'ESP_LOGI(TAG, "%s", response',
+            "ESP_LOGI(TAG, \"%s\", body)",
+        ):
+            self.assertNotIn(forbidden, log_source)
+        self.assertNotIn("mqtt.password", log_source)
+        self.assertNotIn("P2_DEVICE_PSK", log_source)
+
     def test_cache_window_uses_relative_ttl_semantics(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn("p2_media_config_remaining_sec", source)

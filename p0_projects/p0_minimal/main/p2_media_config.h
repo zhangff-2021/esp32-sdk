@@ -13,6 +13,28 @@ extern "C" {
 #define P2_MEDIA_CACHE_HARD_LIMIT_SEC 46800u
 
 typedef struct {
+    char endpoint[257];
+    char client_id[257];
+    char username[129];
+    char password[513];
+    char publish_topic[129];
+    char subscribe_topic[129];
+} p2_mqtt_configuration_t;
+
+typedef enum {
+    P2_HANDSHAKE_MODE_UNKNOWN = 0,
+    P2_HANDSHAKE_MODE_DIRECT,
+    P2_HANDSHAKE_MODE_GATEWAY,
+} p2_handshake_mode_t;
+
+typedef enum {
+    P2_HANDSHAKE_SHAPE_INVALID = 0,
+    P2_HANDSHAKE_SHAPE_DIRECT,
+    P2_HANDSHAKE_SHAPE_GATEWAY,
+    P2_HANDSHAKE_SHAPE_MIXED,
+} p2_handshake_shape_t;
+
+typedef struct {
     char device_id[65];
     char endpoint[257];
     char room[129];
@@ -21,6 +43,8 @@ typedef struct {
     uint32_t expires_in;
     uint32_t acquired_at_sec;
     uint32_t schema_version;
+    p2_mqtt_configuration_t mqtt;
+    p2_handshake_mode_t mode;
 } p2_media_config_t;
 
 typedef enum {
@@ -34,6 +58,12 @@ typedef enum {
 bool p2_media_config_parse(const char *json, size_t length,
                            const char *expected_device_id,
                            p2_media_config_t *output);
+p2_handshake_shape_t p2_handshake_detect_shape(const char *json, size_t length);
+bool p2_media_config_parse_gateway(const char *json, size_t length,
+                                   const char *expected_device_id,
+                                   p2_media_config_t *output);
+const char *p2_handshake_mode_name(p2_handshake_mode_t mode);
+const char *p2_handshake_shape_name(p2_handshake_shape_t shape);
 p2_media_config_status_t p2_media_config_validate(const p2_media_config_t *config,
                                                   const char *expected_device_id,
                                                   uint32_t now_sec);
