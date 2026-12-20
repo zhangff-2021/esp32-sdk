@@ -116,6 +116,7 @@ static void on_mqtt_event(void *arg, esp_event_base_t base, int32_t event_id, vo
             int msg_id = esp_mqtt_client_subscribe(s_client, topic, 1);
             if (msg_id >= 0) {
                 s_status.subscribe_msg_ids[s_status.subscribe_count++] = msg_id;
+                ESP_LOGI(TAG, "subscribed topic=%s msg_id=%d", topic, msg_id);
             }
         }
         ESP_LOGI(TAG, "MQTT connected; subscriptions queued count=%u",

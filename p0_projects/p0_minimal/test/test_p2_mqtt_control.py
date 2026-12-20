@@ -92,6 +92,18 @@ class P2MqttControlTest(unittest.TestCase):
         self.assertIn("p2_mqtt_retry_at_ms", source)
         self.assertNotIn("esp_mqtt_client_reconnect", source)
 
+    def test_start_validates_topic_before_copying_config(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        body = source.split("esp_err_t p2_mqtt_start(", 1)[1].split("esp_err_t p2_mqtt_stop(", 1)[0]
+        validation = body.index("p2_mqtt_topic(")
+        assignment = body.index("s_config = *config;")
+        self.assertLess(validation, assignment)
+
+    def test_connected_logs_subscribed_topic(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("subscriptions queued count=%u", source)
+        self.assertIn("subscribed topic=%s", source)
+
 
 if __name__ == "__main__":
     unittest.main()
