@@ -25,8 +25,6 @@ static const char *TAG = "afe_wake";
 #define AFE_WAKE_FETCH_STACK      (6 * 1024)
 #define AFE_WAKE_RB_SIZE          (512 * 1024)
 #define AFE_WAKE_COOLDOWN_MS      3000
-#define AFE_WAKE_MIC_GAIN_DB      30.0f
-#define AFE_WAKE_REF_GAIN_DB      30.0f
 
 static const esp_afe_sr_iface_t *s_afe_iface;
 static void *s_afe_data;
@@ -65,35 +63,20 @@ static void feed_task(void *arg)
     }
 
     esp_codec_dev_handle_t record = get_record_handle();
-    esp_codec_dev_sample_info_t fs = {
-        .sample_rate = AFE_WAKE_SAMPLE_RATE,
-        .bits_per_sample = 16,
-        .channel = 4,
-        .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1),
-    };
-    esp_err_t err = record != NULL ? esp_codec_dev_open(record, &fs) : ESP_FAIL;
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "record open failed: %s", esp_err_to_name(err));
+    if (record == NULL) {
+        ESP_LOGE(TAG, "record handle unavailable; codec_board init required");
         free(buffer);
         s_running = false;
         vTaskDelete(NULL);
         return;
     }
-    err = esp_codec_dev_set_in_channel_gain(
-        record, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), AFE_WAKE_MIC_GAIN_DB);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "set mic gain failed: %s", esp_err_to_name(err));
-    }
-    err = esp_codec_dev_set_in_channel_gain(
-        record, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), AFE_WAKE_REF_GAIN_DB);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "set reference gain failed: %s", esp_err_to_name(err));
-    }
-    ESP_LOGI(TAG, "feed task started: chunksize=%d bytes=%u",
-             s_feed_chunksize, (unsigned)input_bytes);
+    ESP_LOGI(TAG,
+             "feed task started: chunksize=%d bytes=%u input=%s slot0=mic slot1=hardware reference; "
+             "reusing codec_board record handle",
+             s_feed_chunksize, (unsigned)input_bytes, AFE_WAKE_INPUT_FORMAT);
 
     while (s_running) {
-        err = esp_codec_dev_read(record, buffer, input_bytes);
+        esp_err_t err = esp_codec_dev_read(record, buffer, input_bytes);
         if (err == ESP_OK) {
             s_feed_frames++;
             uint32_t feed_count = ++s_feed_count;
@@ -152,7 +135,6 @@ static void feed_task(void *arg)
         }
     }
 
-    esp_codec_dev_close(record);
     free(buffer);
     ESP_LOGI(TAG, "feed task exited");
     vTaskDelete(NULL);
@@ -263,6 +245,8 @@ esp_err_t afe_wake_init(void)
     cfg->aec_mode = AEC_MODE_FD_LOW_COST;
     cfg->aec_filter_length = 4;
     cfg->output_playback_channel = false;
+    ESP_LOGI(TAG, "AFE configured for MR input: TDM slot0=mic slot1=hardware reference; "
+             "AEC mode=FD_LOW_COST filter=%d", cfg->aec_filter_length);
     ESP_LOGI(TAG, "WakeNet model: %s", cfg->wakenet_model_name != NULL ? cfg->wakenet_model_name : "(none)");
     s_afe_iface = esp_afe_handle_from_config(cfg);
     if (s_afe_iface == NULL) {
@@ -282,6 +266,9 @@ esp_err_t afe_wake_init(void)
     int feed_channels = s_afe_iface->get_feed_channel_num(s_afe_data);
     ESP_LOGI(TAG, "AFE ready: feed_chunksize=%d channels=%d fetch_chunksize=%d",
              s_feed_chunksize, feed_channels, s_fetch_chunksize);
+    ESP_LOGI(TAG, "AFE input diagnostics: format=%s channels=%d sample_rate=%d "
+             "source=ES7210_TDM slot0=mic slot1=reference aec=FD_LOW_COST filter=4",
+             AFE_WAKE_INPUT_FORMAT, feed_channels, AFE_WAKE_SAMPLE_RATE);
     if (s_feed_chunksize <= 0 || feed_channels != AFE_WAKE_INPUT_CHANNELS) {
         ESP_LOGE(TAG, "AFE geometry mismatch: chunksize=%d channels=%d",
                  s_feed_chunksize, feed_channels);
