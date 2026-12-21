@@ -6,7 +6,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAIN = ROOT / "main"
-DEVICE_SERVER = pathlib.Path(__file__).resolve().parents[4] / "device-server" / "src"
+DEVICE_SERVER = pathlib.Path(__file__).resolve().parents[3] / "device-server" / "src"
 EXAMPLE = (MAIN / "example.c").read_text(encoding="utf-8")
 MQTT_SOURCE = (MAIN / "p2_mqtt.c").read_text(encoding="utf-8")
 TRANSPORT_SOURCE = (MAIN / "p2_transport.c").read_text(encoding="utf-8")

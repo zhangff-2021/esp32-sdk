@@ -3,7 +3,7 @@
 ## 验证输入
 
 - 基线提交：`ce9c506`（LiveKit SDK v0.3.13）
-- PoC 工程：`p0_projects/p0_minimal`
+- PoC 工程：`device`
 - 目标平台：ESP32-S3 / ESP-IDF 6.1
 - 设备侧约束：
   - `idf >=6.1.0,<6.2.0`
@@ -11,7 +11,7 @@
   - `espressif/esp-dl 3.3.13`
   - `espressif/esp_codec_dev ^1.6.2`
 - 复现命令：`idf.py reconfigure`
-- 完整日志：`p0_results/p0b-conflict.log`
+- 完整日志：`docs/poc-results/p0b-conflict.log`
 
 ## 结论
 

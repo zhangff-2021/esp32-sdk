@@ -3,14 +3,14 @@
 ## 验证输入
 
 - 基线提交：`a91ffcb`（工单 03：esp_capture 0.7.11 本地 override）
-- PoC 工程：`p0_projects/p0_minimal`
+- PoC 工程：`device`
 - 目标平台：ESP32-S3 / ESP-IDF 6.1
 - 临时实验改动（验证后已恢复，不进入提交）：
   - `components/livekit/idf_component.yml`：`espressif/esp_capture` 从 `~0.7` 临时改为 `^1.0`
-  - `p0_projects/p0_minimal/main/idf_component.yml`：移除 `esp_capture` 的 0.7 本地 override
-- 依赖求解失败日志：`p0_results/p0d-espcapture1-build.log`
-- 强制编译日志：`p0_results/p0d-espcapture1-forced-build.log`
-- 强制实验依赖锁：`p0_results/p0d-espcapture1-forced-dependencies.lock`
+  - `device/main/idf_component.yml`：移除 `esp_capture` 的 0.7 本地 override
+- 依赖求解失败日志：`docs/poc-results/p0d-espcapture1-build.log`
+- 强制编译日志：`docs/poc-results/p0d-espcapture1-forced-build.log`
+- 强制实验依赖锁：`docs/poc-results/p0d-espcapture1-forced-dependencies.lock`
 
 ## 实验一：直接升级到 esp_capture 1.x
 
@@ -69,7 +69,7 @@ espressif/esp_codec_dev     1.6.2（本地 override）
 出错文件（托管组件）：
 
 ```text
-p0_projects/p0_minimal/managed_components/espressif__esp_capture/impl/capture_video_src/capture_video_v4l2_src.c
+device/managed_components/espressif__esp_capture/impl/capture_video_src/capture_video_v4l2_src.c
 ```
 
 关键错误（行号对应上述文件）：

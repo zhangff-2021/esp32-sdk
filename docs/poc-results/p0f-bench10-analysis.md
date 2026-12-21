@@ -6,7 +6,7 @@
 - 设备：ESP32-S3，COM6，16MB Flash / 16MB PSRAM。
 - 服务器：114 的 LiveKit（`wss://119.29.215.114`）。
 - 鉴权：工作台 `/api/workbench/calls/token` 签发的 10 分钟 JWT，写入本地未跟踪 `main/token_local.h`。
-- 操作：连续硬复位 10 次，每次抓 16 秒串口，日志见 `p0_results/run-01.log` … `run-10.log`；结构化解析见 `p0_results/p0f-bench10-parsed.json`。
+- 操作：连续硬复位 10 次，每次抓 16 秒串口，日志见 `docs/poc-results/run-01.log` … `run-10.log`；结构化解析见 `docs/poc-results/p0f-bench10-parsed.json`。
 - 耗时统一从日志里的 ESP-IDF uptime（`I (ms)`）计算，而不是 SDK 的墙钟 benchmark 值。
 
 ## 样本有效性

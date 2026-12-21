@@ -30,7 +30,7 @@
 | 内存（WiFi 连上后） | internal free 103903 B / largest 86016 B；PSRAM free 14472620 B / largest 14417920 B | `[MEM] after_wifi_connect` |
 | 内存（Room Connected 后） | internal free 79331 B / largest 63488 B；PSRAM free 13421204 B / largest 13369344 B | `[MEM] connected` |
 
-完整原始串口日志见 `p0_results/p0f-hardware-smoke-raw.log`；去掉重复 `AGENT: Send binding response` 行并附加指标摘要的摘录见 `p0_results/p0f-hardware-smoke.log`；构建日志见 `p0_results/p0f-build.log`；烧录日志见 `p0_results/p0f-flash.log`。
+完整原始串口日志见 `docs/poc-results/p0f-hardware-smoke-raw.log`；去掉重复 `AGENT: Send binding response` 行并附加指标摘要的摘录见 `docs/poc-results/p0f-hardware-smoke.log`；构建日志见 `docs/poc-results/p0f-build.log`；烧录日志见 `docs/poc-results/p0f-flash.log`。
 
 ## 观察与风险
 
@@ -43,6 +43,6 @@
 
 ## 复现方式
 
-1. 在 `p0_projects/p0_minimal/sdkconfig` 中设置 `CONFIG_LK_EXAMPLE_USE_PREGENERATED=y`、`CONFIG_LK_BENCHMARK=y`、WiFi 与 `CONFIG_LK_EXAMPLE_SERVER_URL="wss://119.29.215.114"`。
+1. 在 `device/sdkconfig` 中设置 `CONFIG_LK_EXAMPLE_USE_PREGENERATED=y`、`CONFIG_LK_BENCHMARK=y`、WiFi 与 `CONFIG_LK_EXAMPLE_SERVER_URL="wss://119.29.215.114"`。
 2. 在未跟踪的 `main/token_local.h` 写入 `LOCAL_LK_SERVER_URL` 与 `LOCAL_LK_TOKEN`（或通过 Kconfig 配置 `CONFIG_LK_EXAMPLE_TOKEN`）。
-3. `idf.py -C p0_projects/p0_minimal -p COM6 flash`，然后从 COM6 以 115200 抓取串口日志。
+3. `idf.py -C device -p COM6 flash`，然后从 COM6 以 115200 抓取串口日志。

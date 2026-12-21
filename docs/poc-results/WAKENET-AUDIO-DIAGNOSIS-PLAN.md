@@ -14,7 +14,7 @@ This plan is diagnostic only. Do not change the production device repository.
 
 ## Current implementation status
 
-- Diagnostic logging was added to `p0_projects/p0_minimal/main/afe_wake.c`:
+- Diagnostic logging was added to `device/main/afe_wake.c`:
   mic/ref peak, mic/ref RMS, clipping counters, feed max microseconds,
   feed over-budget counters, and raw `wakeup_state` logs.
 - The change is intentionally limited to the PoC app source.
@@ -43,14 +43,14 @@ Next command once local process permissions are restored:
 set IDF_PATH=D:\work\xiaozhi-esp32\xiaozhi-esp32-main\esp-idf
 set IDF_TOOLS_PATH=D:\work\xiaozhi-esp32\xiaozhi-esp32-main\tools
 call %IDF_PATH%\export.bat
-python %IDF_PATH%\tools\idf.py -C D:\work\livekit1\esp32-sdk-official\p0_projects\p0_minimal build
+python %IDF_PATH%\tools\idf.py -C D:\work\livekit1\esp32-sdk-official\device build
 ```
 
 ## Key source comparison
 
 ### Current PoC path
 
-`p0_projects/p0_minimal/main/afe_wake.c`:
+`device/main/afe_wake.c`:
 
 - Feed task opens `get_record_handle()` itself.
 - Reads `s_feed_chunksize * 2` bytes.
@@ -59,7 +59,7 @@ python %IDF_PATH%\tools\idf.py -C D:\work\livekit1\esp32-sdk-official\p0_project
 - Feeds `s_afe_iface->feed(s_afe_data, buffer)`.
 - Fetch task watches `res->wakeup_state == WAKENET_DETECTED`.
 
-`p0_projects/p0_minimal/main/board.c`:
+`device/main/board.c`:
 
 - Powers GPIO48, sets GPIO9/44/15.
 - Calls `set_codec_board_type(CONFIG_LK_EXAMPLE_CODEC_BOARD_TYPE)`.

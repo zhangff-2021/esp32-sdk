@@ -11,7 +11,7 @@ P0 已完成最小工程编译、设备依赖冲突复现、本地 override 方�
 ## P0 范围与边界
 
 - PoC 仓库：`D:\work\sdk-esp32-poc`，分支 `codex/vocat-v0.3.13`
-- PoC 工程：`p0_projects/p0_minimal`
+- PoC 工程：`device`
 - 目标平台：ESP32-S3 / ESP-IDF 6.1
 - 正式设备工程：`H:\esp\d3-preconnect-clean` 未修改
 - 114 平台容器未修改
@@ -45,7 +45,7 @@ P0 已完成最小工程编译、设备依赖冲突复现、本地 override 方�
   - 若同时移除旧 ACOS 链路的 micro-opus（209,961 bytes），预计 app 约 **2.85MB**，
     余量约 298KB（9.5%），较安全。
 - 因此 P1 正式接入必须：
-  1. 采用裁剪配置（`p0_results/p0e-trimmed-sdkconfig.fragment`：Opus-only + 关闭视频）；
+  1. 采用裁剪配置（`docs/poc-results/p0e-trimmed-sdkconfig.fragment`：Opus-only + 关闭视频）；
   2. 建议移除旧 ACOS 链路的 micro-opus/Opus 编解码代码，为 LiveKit 胶水代码和后续迭代留出余量；
   3. 在实板集成构建中复核实际体积；若必须保留全量配置或需要更大余量，再将 app0/app1 扩到 4MB
      并把 `model`/`nvs_keys`/`ui_assets` 后移 `0x200000`（最小分区重排方案见工单 05 分析文档）。
@@ -90,48 +90,48 @@ P0 已完成最小工程编译、设备依赖冲突复现、本地 override 方�
 
 - 提交：`ce9c506`
 - 工程：`D:\work\sdk-esp32-poc\p0_projects\p0_minimal`
-- 构建日志：`p0_results/p0a-build.log`
-- size：`p0_results/p0a-size.txt`（`2,424,240` bytes / `0x24fdb0`）
-- 依赖锁：`p0_results/p0a-dependencies.lock`
-- sdkconfig diff：`p0_results/p0a-sdkconfig.diff`
+- 构建日志：`docs/poc-results/p0a-build.log`
+- size：`docs/poc-results/p0a-size.txt`（`2,424,240` bytes / `0x24fdb0`）
+- 依赖锁：`docs/poc-results/p0a-dependencies.lock`
+- sdkconfig diff：`docs/poc-results/p0a-sdkconfig.diff`
 - 其他：`p0a-set-target.log`、`p0a-reconfigure.log`、`p0a-idf-tools-install.log`、`p0a-activate-export.log`、`p0a-fullclean.log`
 
 ### 工单 02：依赖冲突复现
 
 - 提交：`af92cd0`
-- 分析：`p0_results/p0b-dependency-analysis.md`
-- 日志：`p0_results/p0b-conflict.log`
+- 分析：`docs/poc-results/p0b-dependency-analysis.md`
+- 日志：`docs/poc-results/p0b-conflict.log`
 
 ### 工单 03：`esp_capture 0.7.11` 本地 override
 
 - 提交：`a91ffcb`
-- 分析：`p0_results/p0c-override-analysis.md`
-- 构建日志：`p0_results/p0c-override-build.log`
-- 依赖锁：`p0_results/p0c-override-dependencies.lock`
+- 分析：`docs/poc-results/p0c-override-analysis.md`
+- 构建日志：`docs/poc-results/p0c-override-build.log`
+- 依赖锁：`docs/poc-results/p0c-override-dependencies.lock`
 - 结果：编译成功，固件 `2,661,424` bytes（`0x289c30`），3MB 分区余 15%
 
 ### 工单 04：`esp_capture 1.x` 排除
 
 - 提交：`8603334`；审查修正：`2e52bf9`
-- 分析：`p0_results/p0d-espcapture1-analysis.md`
-- 日志：`p0_results/p0d-espcapture1-build.log`、`p0_results/p0d-espcapture1-forced-build.log`
-- 依赖锁：`p0_results/p0d-espcapture1-forced-dependencies.lock`
+- 分析：`docs/poc-results/p0d-espcapture1-analysis.md`
+- 日志：`docs/poc-results/p0d-espcapture1-build.log`、`docs/poc-results/p0d-espcapture1-forced-build.log`
+- 依赖锁：`docs/poc-results/p0d-espcapture1-forced-dependencies.lock`
 
 ### 工单 05：分区与体积
 
 - 提交：`e3d9ba0`；审查修正：`1f29cba`
-- 分析：`p0_results/p0e-partition-analysis.md`
-- 设备分区表输入：`p0_projects/p0_minimal/partitions.csv`（与设备 `partitions.csv` 一致）
-- 基线 size / 组件：`p0_results/p0e-size.txt`、`p0e-size-components.txt`、`p0e-size-components.csv`
-- 设备组件：`p0_results/p0e-device-size-components.csv`
-- 裁剪实验：`p0_results/p0e-trimmed-build.log`、`p0e-trimmed-size.txt`、
+- 分析：`docs/poc-results/p0e-partition-analysis.md`
+- 设备分区表输入：`device/partitions.csv`（与设备 `partitions.csv` 一致）
+- 基线 size / 组件：`docs/poc-results/p0e-size.txt`、`p0e-size-components.txt`、`p0e-size-components.csv`
+- 设备组件：`docs/poc-results/p0e-device-size-components.csv`
+- 裁剪实验：`docs/poc-results/p0e-trimmed-build.log`、`p0e-trimmed-size.txt`、
   `p0e-trimmed-size-components.txt`、`p0e-trimmed-size-components.csv`、
   `p0e-trimmed-sdkconfig.fragment`
-- 设备分区表验证构建日志：`p0_results/p0e-build-device-partitions.log`
+- 设备分区表验证构建日志：`docs/poc-results/p0e-build-device-partitions.log`
 
 ### 工单 06：本文件
 
-- `p0_results/P0-CONCLUSION.md`
+- `docs/poc-results/P0-CONCLUSION.md`
 
 ## 下一步
 

@@ -4,18 +4,18 @@
 
 - 设备工程：`H:\esp\d3-preconnect-clean`（只读输入，未修改）
 - 设备分区表：`H:\esp\d3-preconnect-clean\partitions.csv`，已复制到
-  `p0_projects/p0_minimal/partitions.csv` 作为 PoC 构建输入
+  `device/partitions.csv` 作为 PoC 构建输入
 - 设备当前固件：`vocat_korvo_agent.bin` = `2,529,088` bytes（`0x269740`）
-- PoC 工程：`p0_projects/p0_minimal`（`esp_capture 0.7.11` 本地 override，SDK C 源码未改）
+- PoC 工程：`device`（`esp_capture 0.7.11` 本地 override，SDK C 源码未改）
 - 目标平台：ESP32-S3 / ESP-IDF 6.1 / 16MB Flash / Octal PSRAM 80MHz
-- 基线构建日志：`p0_results/p0e-build-device-partitions.log`
-- 基线 size：`p0_results/p0e-size.txt`
-- 基线组件分布：`p0_results/p0e-size-components.txt` / `.csv`
-- 设备组件分布（由设备 map 解析）：`p0_results/p0e-device-size-components.csv`
-- 裁剪实验日志：`p0_results/p0e-trimmed-build.log`
-- 裁剪 size：`p0_results/p0e-trimmed-size.txt`
-- 裁剪组件分布：`p0_results/p0e-trimmed-size-components.txt` / `.csv`
-- 裁剪 Kconfig 片段：`p0_results/p0e-trimmed-sdkconfig.fragment`
+- 基线构建日志：`docs/poc-results/p0e-build-device-partitions.log`
+- 基线 size：`docs/poc-results/p0e-size.txt`
+- 基线组件分布：`docs/poc-results/p0e-size-components.txt` / `.csv`
+- 设备组件分布（由设备 map 解析）：`docs/poc-results/p0e-device-size-components.csv`
+- 裁剪实验日志：`docs/poc-results/p0e-trimmed-build.log`
+- 裁剪 size：`docs/poc-results/p0e-trimmed-size.txt`
+- 裁剪组件分布：`docs/poc-results/p0e-trimmed-size-components.txt` / `.csv`
+- 裁剪 Kconfig 片段：`docs/poc-results/p0e-trimmed-sdkconfig.fragment`
 
 ## 设备现有分区表
 
@@ -97,7 +97,7 @@
 
 ### 方案 B：裁剪配置（仅保留 Opus + 关闭视频采集）
 
-临时在 PoC `sdkconfig` 中应用 `p0_results/p0e-trimmed-sdkconfig.fragment`（实验后已恢复基线）：
+临时在 PoC `sdkconfig` 中应用 `docs/poc-results/p0e-trimmed-sdkconfig.fragment`（实验后已恢复基线）：
 
 - 关闭除 Opus 外的全部 `AUDIO_DECODER_*` / `AUDIO_ENCODER_*` 支持；
 - 关闭 `AUDIO_SIMPLE_DEC_WAV/M4A/TS`；

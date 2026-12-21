@@ -4,15 +4,15 @@
 
 - 基线提交：`ce9c506`（LiveKit SDK v0.3.13）
 - 冲突复现提交：`af92cd0`
-- PoC 工程：`p0_projects/p0_minimal`
+- PoC 工程：`device`
 - 目标平台：ESP32-S3 / ESP-IDF 6.1
-- 构建日志：`p0_results/p0c-override-build.log`
-- 依赖锁：`p0_results/p0c-override-dependencies.lock`
+- 构建日志：`docs/poc-results/p0c-override-build.log`
+- 依赖锁：`docs/poc-results/p0c-override-dependencies.lock`
 
 ## Override 内容
 
 1. 将 `espressif__esp_capture` 0.7.11 复制到 PoC 的本地组件目录：
-   `p0_projects/p0_minimal/components/espressif__esp_capture`。
+   `device/components/espressif__esp_capture`。
 2. 只修改本地 `esp_capture` 的 `idf_component.yml`：
    ```yaml
    espressif/esp-sr:

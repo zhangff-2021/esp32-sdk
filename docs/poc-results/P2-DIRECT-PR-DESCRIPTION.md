@@ -29,7 +29,7 @@ This is **not** a production-ready replacement for the gateway path.
 **Do not merge into `main` as a production release.**
 
 This PR should remain Draft until the runtime acceptance checklist in
-`p0_results/P2-DIRECT-ACCEPTANCE-CHECKLIST.md` is complete.
+`docs/poc-results/P2-DIRECT-ACCEPTANCE-CHECKLIST.md` is complete.
 
 Tickets `08`, `09`, `11`, `20`, `23`, and `24` remain `needs-info` in the local
 issue tracker because real WakeNet-to-ready closure and several runtime paths
@@ -71,12 +71,12 @@ are still missing.
 
 Please focus on:
 
-- `p0_projects/p0_minimal/main/p2_transport.c`, `p2_session_grant.c`, `p1_ready.c`
+- `device/main/p2_transport.c`, `p2_session_grant.c`, `p1_ready.c`
   for contract handling and state transitions.
-- `p0_projects/p0_minimal/main/media.c` for `SILENT/LIVE` source behavior.
-- `p0_projects/p0_minimal/main/afe_wake.c` for AFE feed/fetch geometry, gains,
+- `device/main/media.c` for `SILENT/LIVE` source behavior.
+- `device/main/afe_wake.c` for AFE feed/fetch geometry, gains,
   diagnostics, and wake callback behavior.
-- `p0_projects/p0_minimal/main/board.c` for board/codec initialization.
+- `device/main/board.c` for board/codec initialization.
 - Lack of any token, JWT, password, or local secret in the repository.
 
 ## Rollout / rollback
@@ -89,9 +89,9 @@ Please focus on:
 
 ## Evidence
 
-- `p0_results/P0-CONCLUSION.md`
-- `p0_results/p0f-bench10-analysis.md`
-- `.scratch/device-livekit-direct-poc/staging/p0_results/P1.5-GATE-CONCLUSION.md`
-- `.scratch/device-livekit-direct-poc/staging/p0_results/P15-WAKENET-RPC-EVIDENCE.md`
-- `p0_results/P2-DIRECT-ACCEPTANCE-CHECKLIST.md`
-- `p0_results/WAKENET-AUDIO-DIAGNOSIS-PLAN.md`
+- `docs/poc-results/P0-CONCLUSION.md`
+- `docs/poc-results/p0f-bench10-analysis.md`
+- `.scratch/device-livekit-direct-poc/staging/docs/poc-results/P1.5-GATE-CONCLUSION.md`
+- `.scratch/device-livekit-direct-poc/staging/docs/poc-results/P15-WAKENET-RPC-EVIDENCE.md`
+- `docs/poc-results/P2-DIRECT-ACCEPTANCE-CHECKLIST.md`
+- `docs/poc-results/WAKENET-AUDIO-DIAGNOSIS-PLAN.md`

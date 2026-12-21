@@ -6,9 +6,11 @@
 **/p2_device_local_config.h
 **/sim_call_pcm.h
 **/build
+**/build_p2_contract
 **/managed_components
 **/dependencies.lock
 **/dist
 **/tmp/
 **/*_p2_*.log
 **/sdkconfig.bak-clean
+**/usb_hal_isr.lf
