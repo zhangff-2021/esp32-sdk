@@ -399,6 +399,8 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     char server_utc[64];
     char agent_monotonic[64];
     char request_trace_id[sizeof(session_grant.trace_id)];
+    char effective_server_utc[sizeof(session_grant.trace_id)];
+    char effective_agent_monotonic[sizeof(session_grant.trace_id)];
     bool parsed = copy_json_string(root, "session_id", session_id, sizeof(session_id)) &&
                   copy_json_string(root, "wake_id", wake_id, sizeof(wake_id)) &&
                   copy_json_string(root, "room", room, sizeof(room)) &&
@@ -424,6 +426,12 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
         agent_monotonic_json->valuestring[0] == '\0') {
         parsed = false;
     }
+    strlcpy(effective_server_utc,
+            server_utc[0] != '\0' ? server_utc : model_ready_at,
+            sizeof(effective_server_utc));
+    strlcpy(effective_agent_monotonic,
+            agent_monotonic[0] != '\0' ? agent_monotonic : "unknown",
+            sizeof(effective_agent_monotonic));
     cJSON_Delete(root);
     if (!parsed) {
         livekit_rpc_return_error("Invalid ready payload");
@@ -497,8 +505,9 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     strlcpy(accepted_ready_session_id, session_id, sizeof(accepted_ready_session_id));
     strlcpy(accepted_ready_wake_id, wake_id, sizeof(accepted_ready_wake_id));
     strlcpy(accepted_room, room, sizeof(accepted_room));
-    strlcpy(accepted_server_utc, server_utc, sizeof(accepted_server_utc));
-    strlcpy(accepted_agent_monotonic, agent_monotonic, sizeof(accepted_agent_monotonic));
+    strlcpy(accepted_server_utc, effective_server_utc, sizeof(accepted_server_utc));
+    strlcpy(accepted_agent_monotonic, effective_agent_monotonic,
+            sizeof(accepted_agent_monotonic));
     accepted_signal.session_id = accepted_ready_session_id;
     accepted_signal.wake_id = accepted_ready_wake_id;
     accepted_signal.room = accepted_room;
@@ -511,8 +520,8 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
              "[P2][METRIC] stage=agent_ready device_monotonic=%u server_utc=%s "
              "agent_monotonic=%s session_id=%s wake_id=%s trace_id=%s",
              (unsigned)monotonic_ms(),
-             accepted_server_utc[0] != '\0' ? accepted_server_utc : model_ready_at,
-             agent_monotonic, session_id, wake_id, request_trace_id);
+             accepted_server_utc, accepted_agent_monotonic, session_id, wake_id,
+             request_trace_id);
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
     agent_ready_ms = monotonic_ms();
     live_transition_ms = monotonic_ms();

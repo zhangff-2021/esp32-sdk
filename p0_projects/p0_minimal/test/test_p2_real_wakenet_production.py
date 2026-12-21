@@ -13,17 +13,21 @@ SDKCONFIG_DEFAULTS = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
 
 
 class P2RealWakeNetProductionTest(unittest.TestCase):
+    @staticmethod
+    def wake_entry():
+        return EXAMPLE.split("void handle_wake_detected(", 1)[1].split("void p2_monitor_task(", 1)[0]
+
     def test_real_wakenet_uses_same_wake_entry(self):
         self.assertIn("afe_wake_set_callback(handle_wake_detected)", MAIN_C)
         self.assertIn("void handle_wake_detected(", EXAMPLE)
 
     def test_wake_entry_never_switches_live_directly(self):
-        wake_entry = EXAMPLE.split("void handle_wake_detected(", 1)[1].split("void p2_monitor_task(", 1)[0]
+        wake_entry = self.wake_entry()
         self.assertNotIn("p1_media_set_live()", wake_entry)
         self.assertIn("p2_transport_begin_wake", wake_entry)
 
     def test_wake_entry_publishes_mqtt_wake(self):
-        wake_entry = EXAMPLE.split("void handle_wake_detected(", 1)[1].split("void p2_monitor_task(", 1)[0]
+        wake_entry = self.wake_entry()
         self.assertIn("p2_mqtt_publish_wake", wake_entry)
 
     def test_production_sdkconfig_enables_mqtt_control(self):
@@ -37,6 +41,8 @@ class P2RealWakeNetProductionTest(unittest.TestCase):
         self.assertIn("device_monotonic", EXAMPLE)
         self.assertIn("server_utc", EXAMPLE)
         self.assertIn("agent_monotonic", EXAMPLE)
+        self.assertIn('server_utc[0] != \'\\0\' ? server_utc : model_ready_at', EXAMPLE)
+        self.assertIn('agent_monotonic[0] != \'\\0\' ? agent_monotonic : "unknown"', EXAMPLE)
 
 
 if __name__ == "__main__":
