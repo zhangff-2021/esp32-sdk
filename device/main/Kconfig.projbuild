@@ -66,6 +66,15 @@ menu "LiveKit Example"
             Duration from canonical agent_ready to automatic hangup. Used only
             for link/state-machine stability testing.
 
+    config LK_POC_READY_CALLER_TOFU
+        bool "PoC only: bind the first valid canonical ready caller"
+        default n
+        help
+            Restricted trust-on-first-use for PoC only. The first canonical
+            agent_ready that matches the active grant binds the caller for
+            this session. Production builds must keep this disabled and use
+            platform-authoritative agent/job identity binding instead.
+
     choice LK_EXAMPLE_CONNECTION_METHOD
         prompt "Choose room connection method"
         help

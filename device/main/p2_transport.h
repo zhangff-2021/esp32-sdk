@@ -55,6 +55,7 @@ typedef struct {
     p2_call_state_t call_state;
     bool room_kept;
     bool ready_seen;
+    bool ready_caller_bound;
     p2_current_session_t session;
 } p2_transport_state_t;
 
@@ -90,6 +91,10 @@ bool p2_transport_ready_fields_match(const char *ready_session_id,
                                      const char *ready_trace_id,
                                      const p2_current_session_t *expected,
                                      const char *expected_agent_identity);
+
+bool p2_transport_ready_caller_authorized(p2_transport_state_t *state,
+                                          const char *caller_identity,
+                                          const char *ready_agent_identity);
 
 bool p2_transport_fallback(p2_transport_state_t *state,
                            p2_transport_fallback_reason_t reason);

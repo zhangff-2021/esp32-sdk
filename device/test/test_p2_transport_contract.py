@@ -122,6 +122,15 @@ class P2TransportContractTest(unittest.TestCase):
         self.assertNotIn("field_equal(ready_job_id, expected->dispatch_id)", match_body)
         self.assertNotIn("expected->job_id", match_body)
 
+    def test_poc_tofu_binding_is_explicit_and_restricted(self):
+        self.assertIn("bool ready_caller_bound", self.header)
+        self.assertIn("p2_transport_ready_caller_authorized", self.header)
+        self.assertIn("config LK_POC_READY_CALLER_TOFU", self.kconfig)
+        self.assertIn("[P2][TOFU_BIND]", self.example)
+        self.assertIn("POC_ONLY_NOT_PRODUCTION", self.example)
+        caller_body = self.source.split("bool p2_transport_ready_caller_authorized", 1)[1]
+        self.assertIn("strcmp(caller_identity, ready_agent_identity) != 0", caller_body)
+
     def test_session_grant_is_platform_authored(self):
         for field in (
             "device_id", "wake_id", "session_id", "dispatch_id",

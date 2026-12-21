@@ -495,17 +495,46 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
         .wake_ms = current_wake_ts_ms != 0 ? current_wake_ts_ms : (uint32_t)esp_log_timestamp()
     };
     uint32_t now_ms = signal.received_at_ms;
+#ifdef CONFIG_LK_POC_READY_CALLER_TOFU
+    bool fields_match = p2_transport_ready_fields_match(session_id, wake_id, room,
+                                                        dispatch_id, job_id, agent_identity,
+                                                        request_trace_id, &p2_transport.session, NULL);
+#else
     bool fields_match = p2_transport_ready_fields_match(session_id, wake_id, room,
                                                         dispatch_id, job_id, agent_identity,
                                                         request_trace_id, &p2_transport.session,
                                                         allowed_ready_caller);
+#endif
     bool valid = fields_match && p1_ready_accept(&signal, &session, now_ms);
     bool duplicate = p1_ready_is_duplicate(&signal, &accepted_signal);
     bool stale = !valid && current_wake_ts_ms != 0 &&
                  signal.received_at_ms > current_wake_ts_ms + p1_ready_window_ms;
-    bool authorized = invocation != NULL && invocation->caller_identity != NULL &&
+    bool caller_identity_matches_payload = invocation != NULL &&
+                                           invocation->caller_identity != NULL &&
+                                           strcmp(invocation->caller_identity, agent_identity) == 0;
+#ifdef CONFIG_LK_POC_READY_CALLER_TOFU
+    bool caller_was_bound = p2_transport.ready_caller_bound;
+    bool tofu_candidate = caller_identity_matches_payload && fields_match &&
+                          p2_transport.call_state == P2_CALL_STATE_WAIT_READY &&
+                          !duplicate && !stale;
+    bool authorized = caller_identity_matches_payload &&
+                      (p2_transport.ready_caller_bound
+                           ? strcmp(invocation->caller_identity, p2_transport.session.agent_identity) == 0
+                           : tofu_candidate &&
+                             p2_transport_ready_caller_authorized(&p2_transport,
+                                                                  invocation->caller_identity,
+                                                                  agent_identity));
+    if (authorized && !caller_was_bound && p2_transport.ready_caller_bound) {
+        ESP_LOGW(TAG,
+                 "[P2][TOFU_BIND] caller=%s dispatch_id=%s job_id=%s trace_id=%s "
+                 "reason=POC_ONLY_NOT_PRODUCTION",
+                 invocation->caller_identity, dispatch_id, job_id, request_trace_id);
+    }
+#else
+    bool authorized = caller_identity_matches_payload &&
                       strcmp(invocation->caller_identity, allowed_ready_caller) == 0 &&
                       strcmp(agent_identity, allowed_ready_caller) == 0;
+#endif
     p1_ready_reason_t reason = P1_READY_REASON_OK;
     if (!authorized) {
         reason = P1_READY_REASON_UNAUTHORIZED;

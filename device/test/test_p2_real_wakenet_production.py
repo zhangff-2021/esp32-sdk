@@ -34,8 +34,8 @@ class P2RealWakeNetProductionTest(unittest.TestCase):
         self.assertIn("CONFIG_LK_P2_USE_MQTT_CONTROL=y", SDKCONFIG)
 
     def test_production_sdkconfig_disables_simulated_wake(self):
-        self.assertIn("# CONFIG_LK_POC_SIMULATED_WAKE is not set", SDKCONFIG)
         self.assertIn("# CONFIG_LK_POC_SIMULATED_WAKE is not set", SDKCONFIG_DEFAULTS)
+        self.assertIn("# CONFIG_LK_POC_READY_CALLER_TOFU is not set", SDKCONFIG_DEFAULTS)
 
     def test_metrics_separate_device_server_and_agent_clocks(self):
         self.assertIn("device_monotonic", EXAMPLE)

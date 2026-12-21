@@ -38,6 +38,7 @@ void p2_transport_state_init(p2_transport_state_t *state,
     state->call_state = P2_CALL_STATE_BOOTING;
     state->room_kept = false;
     state->ready_seen = false;
+    state->ready_caller_bound = false;
     memset(&state->session, 0, sizeof(state->session));
     copy_field(state->session.trace_id, sizeof(state->session.trace_id),
                trace_id != NULL ? trace_id : "trace-unknown");
@@ -79,6 +80,7 @@ bool p2_transport_begin_wake(p2_transport_state_t *state,
     state->session.job_id[0] = '\0';
     state->session.room[0] = '\0';
     state->ready_seen = false;
+    state->ready_caller_bound = false;
     state->call_state = P2_CALL_STATE_WAKING;
     return true;
 }
@@ -95,15 +97,33 @@ bool p2_transport_apply_session_grant(p2_transport_state_t *state,
     if (!begin_transition(state) || state->call_state != P2_CALL_STATE_WAKING ||
         !field_set(session_id) || !field_set(dispatch_id) ||
         !field_equal(state->session.wake_id, wake_id) ||
-        !field_set(room) || !field_set(identity)) {
+        !field_set(room) || !field_set(identity) || state->ready_caller_bound) {
         return false;
     }
     copy_field(state->session.session_id, sizeof(state->session.session_id), session_id);
     copy_field(state->session.dispatch_id, sizeof(state->session.dispatch_id), dispatch_id);
     copy_field(state->session.room, sizeof(state->session.room), room);
-    copy_field(state->session.agent_identity, sizeof(state->session.agent_identity), agent_identity);
+    state->session.agent_identity[0] = '\0';
     copy_field(state->session.trace_id, sizeof(state->session.trace_id), trace_id);
+    state->ready_caller_bound = false;
     state->call_state = P2_CALL_STATE_WAIT_READY;
+    return true;
+}
+
+bool p2_transport_ready_caller_authorized(p2_transport_state_t *state,
+                                          const char *caller_identity,
+                                          const char *ready_agent_identity)
+{
+    if (state == NULL || !field_set(caller_identity) ||
+        !field_set(ready_agent_identity) ||
+        strcmp(caller_identity, ready_agent_identity) != 0) {
+        return false;
+    }
+    if (state->ready_caller_bound) {
+        return strcmp(caller_identity, state->session.agent_identity) == 0;
+    }
+    copy_field(state->session.agent_identity, sizeof(state->session.agent_identity), caller_identity);
+    state->ready_caller_bound = true;
     return true;
 }
 
@@ -117,6 +137,7 @@ bool p2_transport_fallback(p2_transport_state_t *state,
     state->fallback_reason = reason;
     state->capturer = P2_CAPTURER_SILENT;
     state->ready_seen = false;
+    state->ready_caller_bound = false;
     if (state->call_state != P2_CALL_STATE_RECONNECTING) {
         state->call_state = P2_CALL_STATE_IDLE;
     }
@@ -143,7 +164,8 @@ bool p2_transport_ready_fields_match(const char *ready_session_id,
            field_equal(ready_dispatch_id, expected->dispatch_id) &&
            field_set(ready_job_id) &&
            field_equal(ready_trace_id, expected->trace_id) &&
-           field_equal(ready_agent_identity, expected_agent_identity);
+           (expected_agent_identity == NULL || expected_agent_identity[0] == '\0' ||
+            field_equal(ready_agent_identity, expected_agent_identity));
 }
 
 bool p2_transport_apply_ready(p2_transport_state_t *state,
@@ -159,6 +181,7 @@ bool p2_transport_apply_ready(p2_transport_state_t *state,
         state->active != P2_TRANSPORT_DIRECT_LIVEKIT ||
         state->call_state != P2_CALL_STATE_WAIT_READY ||
         state->ready_seen ||
+        state->session.agent_identity[0] == '\0' ||
         !p2_transport_ready_fields_match(session_id, wake_id, room,
                                          dispatch_id, job_id, agent_identity,
                                          trace_id, &state->session,
@@ -181,12 +204,14 @@ bool p2_transport_apply_hangup(p2_transport_state_t *state)
     }
     state->call_state = P2_CALL_STATE_HANGING_UP;
     state->ready_seen = false;
+    state->ready_caller_bound = false;
     state->capturer = P2_CAPTURER_SILENT;
     state->call_state = P2_CALL_STATE_IDLE;
     state->session.session_id[0] = '\0';
     state->session.wake_id[0] = '\0';
     state->session.dispatch_id[0] = '\0';
     state->session.job_id[0] = '\0';
+    state->session.agent_identity[0] = '\0';
     return true;
 }
 

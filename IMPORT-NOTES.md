@@ -43,6 +43,11 @@
 1. `chore: import livekit esp32 p1.5 poc baseline`
 2. `feat: harden ready rpc and dispatch idempotency`
 
+## Ready caller 绑定说明
+
+- 生产默认策略：设备只接受静态配置/平台预先绑定的 agent caller；首个到达者不能自动获得授权。
+- PoC 受限策略：`CONFIG_LK_POC_READY_CALLER_TOFU=y` 时允许首个通过 session/wake/room/dispatch/job/trace 校验的 canonical ready caller 绑定当前 session，并记录 `TOFU_BIND` 日志；该模式仅用于 PoC，不能作为工单 24/30 生产验收通过依据。
+
 ## 目标目录恢复写权限后的复制方式
 
 在 `D:\work\esp32-sdk` 为空且可写后，把本目录全部内容复制过去，再执行：
