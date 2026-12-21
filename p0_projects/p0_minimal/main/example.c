@@ -52,12 +52,10 @@
 #define P2_SIMULATED_CALL_DURATION_MS ((uint32_t)CONFIG_LK_POC_SIMULATED_CALL_DURATION_MS)
 #define P2_METRIC_PERIODIC_LOG_MS 5000U
 
-#ifdef CONFIG_LK_POC_SIMULATED_WAKE
 static uint32_t monotonic_ms(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
-#endif
 
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
 static bool simulated_wake_pending;
@@ -99,6 +97,8 @@ static p1_ready_signal_t accepted_signal;
 static char accepted_ready_session_id[64];
 static char accepted_ready_wake_id[64];
 static char accepted_room[128];
+static char accepted_server_utc[64];
+static char accepted_agent_monotonic[64];
 static p2_transport_state_t p2_transport;
 static uint32_t ready_deadline_ms;
 
@@ -304,15 +304,21 @@ static bool apply_platform_session_grant(const char *payload, size_t length,
     }
     session_grant = pending_grant;
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
+    const cJSON *grant_root = cJSON_Parse(payload);
+    accepted_server_utc[0] = '\0';
+    if (grant_root != NULL) {
+        copy_json_string(grant_root, "server_utc", accepted_server_utc,
+                         sizeof(accepted_server_utc));
+        cJSON_Delete(grant_root);
+    }
+    ESP_LOGI(TAG,
+             "[P2][METRIC] stage=session_grant device_monotonic=%u server_utc=%s "
+             "agent_monotonic=%s wake_ts=%u trace_id=%s",
+             (unsigned)monotonic_ms(), accepted_server_utc,
+             accepted_agent_monotonic[0] != '\0' ? accepted_agent_monotonic : "unknown",
+             (unsigned)current_wake_ts_ms, session_grant.trace_id);
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
-    uint32_t now_monotonic_ms = monotonic_ms();
-#else
-    uint32_t now_monotonic_ms = now_ms;
-#endif
-    ESP_LOGI(TAG, "[P2][SIM_METRIC] session grant accepted now_ms=%u monotonic_ms=%u wake_ms=%u",
-             (unsigned)now_ms, (unsigned)now_monotonic_ms, (unsigned)current_wake_ts_ms);
-#ifdef CONFIG_LK_POC_SIMULATED_WAKE
-    session_grant_ms = now_monotonic_ms;
+    session_grant_ms = monotonic_ms();
     if (simulated_wake_ms != 0) {
         ESP_LOGI(TAG, "[P2][SIM_METRIC] wake_to_session_grant_ms=%u",
                  (unsigned)(session_grant_ms - simulated_wake_ms));
@@ -390,6 +396,8 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     char job_id[128];
     char agent_identity[128];
     char model_ready_at[64];
+    char server_utc[64];
+    char agent_monotonic[64];
     char request_trace_id[sizeof(session_grant.trace_id)];
     bool parsed = copy_json_string(root, "session_id", session_id, sizeof(session_id)) &&
                   copy_json_string(root, "wake_id", wake_id, sizeof(wake_id)) &&
@@ -398,10 +406,22 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
                   copy_json_string(root, "job_id", job_id, sizeof(job_id)) &&
                   copy_json_string(root, "agent_identity", agent_identity, sizeof(agent_identity)) &&
                   copy_json_string(root, "model_ready_at", model_ready_at, sizeof(model_ready_at)) &&
+                  copy_json_string(root, "server_utc", server_utc, sizeof(server_utc)) &&
+                  copy_json_string(root, "agent_monotonic", agent_monotonic, sizeof(agent_monotonic)) &&
                   copy_json_string(root, "trace_id", request_trace_id, sizeof(request_trace_id));
     const cJSON *model_ready_at_json = cJSON_GetObjectItemCaseSensitive(root, "model_ready_at");
     if (!cJSON_IsString(model_ready_at_json) || model_ready_at_json->valuestring == NULL ||
         model_ready_at_json->valuestring[0] == '\0') {
+        parsed = false;
+    }
+    const cJSON *server_utc_json = cJSON_GetObjectItemCaseSensitive(root, "server_utc");
+    if (!cJSON_IsString(server_utc_json) || server_utc_json->valuestring == NULL ||
+        server_utc_json->valuestring[0] == '\0') {
+        parsed = false;
+    }
+    const cJSON *agent_monotonic_json = cJSON_GetObjectItemCaseSensitive(root, "agent_monotonic");
+    if (!cJSON_IsString(agent_monotonic_json) || agent_monotonic_json->valuestring == NULL ||
+        agent_monotonic_json->valuestring[0] == '\0') {
         parsed = false;
     }
     cJSON_Delete(root);
@@ -477,6 +497,8 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     strlcpy(accepted_ready_session_id, session_id, sizeof(accepted_ready_session_id));
     strlcpy(accepted_ready_wake_id, wake_id, sizeof(accepted_ready_wake_id));
     strlcpy(accepted_room, room, sizeof(accepted_room));
+    strlcpy(accepted_server_utc, server_utc, sizeof(accepted_server_utc));
+    strlcpy(accepted_agent_monotonic, agent_monotonic, sizeof(accepted_agent_monotonic));
     accepted_signal.session_id = accepted_ready_session_id;
     accepted_signal.wake_id = accepted_ready_wake_id;
     accepted_signal.room = accepted_room;
@@ -485,6 +507,12 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     wake_armed = false;
     ready_deadline_ms = 0;
     p1_media_set_live();
+    ESP_LOGI(TAG,
+             "[P2][METRIC] stage=agent_ready device_monotonic=%u server_utc=%s "
+             "agent_monotonic=%s session_id=%s wake_id=%s trace_id=%s",
+             (unsigned)monotonic_ms(),
+             accepted_server_utc[0] != '\0' ? accepted_server_utc : model_ready_at,
+             agent_monotonic, session_id, wake_id, request_trace_id);
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
     agent_ready_ms = monotonic_ms();
     live_transition_ms = monotonic_ms();
@@ -620,6 +648,8 @@ static void clear_session_locals(void)
     accepted_ready_session_id[0] = '\0';
     accepted_ready_wake_id[0] = '\0';
     accepted_room[0] = '\0';
+    accepted_server_utc[0] = '\0';
+    accepted_agent_monotonic[0] = '\0';
     memset(&accepted_signal, 0, sizeof(accepted_signal));
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
     simulated_wake_ms = 0;
