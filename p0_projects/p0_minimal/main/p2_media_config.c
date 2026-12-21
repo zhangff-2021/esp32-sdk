@@ -28,6 +28,98 @@ static const char *TAG = "p2_media_config";
 static p2_media_config_t s_cache;
 static bool s_cache_loaded;
 
+static size_t base64url_decode(const char *input, size_t input_len,
+                               uint8_t *output, size_t output_size)
+{
+    size_t output_len = 0;
+    uint32_t accumulator = 0;
+    int bits = 0;
+    for (size_t index = 0; index < input_len; ++index) {
+        unsigned char character = (unsigned char)input[index];
+        uint8_t value;
+        if (character >= 'A' && character <= 'Z') {
+            value = (uint8_t)(character - 'A');
+        } else if (character >= 'a' && character <= 'z') {
+            value = (uint8_t)(character - 'a' + 26);
+        } else if (character >= '0' && character <= '9') {
+            value = (uint8_t)(character - '0' + 52);
+        } else if (character == '-' || character == '+') {
+            value = 62;
+        } else if (character == '_' || character == '/') {
+            value = 63;
+        } else if (character == '=') {
+            break;
+        } else {
+            return 0;
+        }
+        accumulator = (accumulator << 6) | value;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (output_len >= output_size) {
+                return 0;
+            }
+            output[output_len++] = (uint8_t)((accumulator >> bits) & 0xff);
+        }
+    }
+    return output_len;
+}
+
+static cJSON *jwt_payload_object(const char *token)
+{
+    if (token == NULL) {
+        return NULL;
+    }
+    const char *first_dot = strchr(token, '.');
+    if (first_dot == NULL || first_dot == token) {
+        return NULL;
+    }
+    const char *second_dot = strchr(first_dot + 1, '.');
+    if (second_dot == NULL || second_dot == first_dot + 1) {
+        return NULL;
+    }
+    size_t payload_len = (size_t)(second_dot - first_dot - 1);
+    uint8_t decoded[4096];
+    size_t decoded_len = base64url_decode(first_dot + 1, payload_len,
+                                          decoded, sizeof(decoded));
+    if (decoded_len == 0 || decoded_len >= sizeof(decoded)) {
+        return NULL;
+    }
+    decoded[decoded_len] = '\0';
+    return cJSON_Parse((const char *)decoded);
+}
+
+static bool jwt_claim_matches(const char *token, const char *section,
+                              const char *field, const char *expected)
+{
+    cJSON *payload = jwt_payload_object(token);
+    if (payload == NULL) {
+        return false;
+    }
+    const cJSON *value;
+    if (section != NULL) {
+        value = cJSON_GetObjectItemCaseSensitive(payload, section);
+        if (cJSON_IsObject(value)) {
+            value = cJSON_GetObjectItemCaseSensitive(value, field);
+        }
+    } else {
+        value = cJSON_GetObjectItemCaseSensitive(payload, field);
+    }
+    bool matches = cJSON_IsString(value) && value->valuestring != NULL &&
+                   strcmp(value->valuestring, expected) == 0;
+    cJSON_Delete(payload);
+    return matches;
+}
+
+bool p2_media_config_token_matches(const p2_media_config_t *config)
+{
+    if (config == NULL) {
+        return false;
+    }
+    return jwt_claim_matches(config->token, "video", "room", config->room) &&
+           jwt_claim_matches(config->token, NULL, "sub", config->identity);
+}
+
 static bool copy_string(const cJSON *root, const char *key, char *out, size_t out_size)
 {
     const cJSON *value = cJSON_GetObjectItemCaseSensitive(root, key);
@@ -262,6 +354,10 @@ bool p2_media_config_cache_load(p2_media_config_t *output)
 
 bool p2_media_config_use_static(p2_media_config_t *output)
 {
+#ifndef CONFIG_LK_P2_ALLOW_STATIC_MEDIA_BYPASS
+    (void)output;
+    return false;
+#else
 #if defined(P2_MEDIA_STATIC_ENDPOINT)
 #define P2_MEDIA_CFG_ENDPOINT P2_MEDIA_STATIC_ENDPOINT
 #define P2_MEDIA_CFG_ROOM P2_MEDIA_STATIC_ROOM
@@ -299,6 +395,7 @@ bool p2_media_config_use_static(p2_media_config_t *output)
 #else
     (void)output;
     return false;
+#endif
 #endif
 }
 

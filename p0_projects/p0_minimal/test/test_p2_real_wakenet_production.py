@@ -44,6 +44,18 @@ class P2RealWakeNetProductionTest(unittest.TestCase):
         self.assertIn('server_utc[0] != \'\\0\' ? server_utc : model_ready_at', EXAMPLE)
         self.assertIn('agent_monotonic[0] != \'\\0\' ? agent_monotonic : "unknown"', EXAMPLE)
 
+    def test_ready_metric_extensions_are_optional(self):
+        self.assertNotIn(
+            'copy_json_string(root, "server_utc", server_utc, sizeof(server_utc)) &&',
+            EXAMPLE,
+        )
+        self.assertNotIn(
+            'copy_json_string(root, "agent_monotonic", agent_monotonic, sizeof(agent_monotonic)) &&',
+            EXAMPLE,
+        )
+        self.assertIn("char server_utc[64] = {0};", EXAMPLE)
+        self.assertIn("char agent_monotonic[64] = {0};", EXAMPLE)
+
 
 if __name__ == "__main__":
     unittest.main()

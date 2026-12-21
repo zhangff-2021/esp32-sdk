@@ -29,10 +29,6 @@
 #define P2_MEDIA_STATIC_TOKEN P2_MEDIA_TOKEN
 #endif
 
-#if __has_include("token_local.h")
-#include "token_local.h"
-#endif
-
 #ifndef P2_DEVICE_ID
 #define P2_DEVICE_ID "dev_wjkwwcgc1bm1"
 #endif
@@ -220,6 +216,60 @@ static bool copy_json_string(const cJSON *object, const char *key, char *out, si
     return true;
 }
 
+static bool parse_iso8601_utc_epoch(const char *value, uint32_t *out)
+{
+    if (value == NULL || out == NULL || strlen(value) < 20) {
+        return false;
+    }
+    unsigned year = 0;
+    unsigned month = 0;
+    unsigned day = 0;
+    unsigned hour = 0;
+    unsigned minute = 0;
+    unsigned second = 0;
+    if (sscanf(value, "%4u-%2u-%2uT%2u:%2u:%2u",
+               &year, &month, &day, &hour, &minute, &second) != 6) {
+        return false;
+    }
+    if (value[19] != 'Z' && value[19] != '.') {
+        return false;
+    }
+    if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 ||
+        hour > 23 || minute > 59 || second > 60) {
+        return false;
+    }
+    static const unsigned char days_in_month[] = {
+        31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+    };
+    unsigned max_day = days_in_month[month - 1];
+    bool leap = (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0));
+    if (month == 2 && leap) {
+        max_day = 29;
+    }
+    if (day > max_day) {
+        return false;
+    }
+    int adjusted_year = (int)year - (month <= 2 ? 1 : 0);
+    unsigned adjusted_month = month > 2 ? month - 3 : month + 9;
+    int era = (adjusted_year >= 0 ? adjusted_year : adjusted_year - 399) / 400;
+    unsigned year_of_era = (unsigned)(adjusted_year - era * 400);
+    unsigned day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
+    unsigned day_of_era = year_of_era * 365 + year_of_era / 4 -
+                          year_of_era / 100 + day_of_year;
+    int days = era * 146097 + (int)day_of_era - 719468;
+    if (days < 0) {
+        return false;
+    }
+    uint64_t epoch = (uint64_t)days * 86400ULL +
+                     (uint64_t)hour * 3600ULL +
+                     (uint64_t)minute * 60ULL + second;
+    if (epoch > UINT32_MAX) {
+        return false;
+    }
+    *out = (uint32_t)epoch;
+    return true;
+}
+
 static void reject_platform_session_grant(const char *reason, const char *trace_id,
                                           char *reason_out, size_t reason_size)
 {
@@ -264,12 +314,16 @@ static bool apply_platform_session_grant(const char *payload, size_t length,
                   copy_json_string(root, "identity", candidate.identity, sizeof(candidate.identity)) &&
                   copy_json_string(root, "trace_id", candidate.trace_id, sizeof(candidate.trace_id));
     const cJSON *expires_at = cJSON_GetObjectItemCaseSensitive(root, "expires_at");
-    if (!cJSON_IsNumber(expires_at) || expires_at->valuedouble <= 0.0 ||
-        expires_at->valuedouble > (double)UINT32_MAX ||
-        expires_at->valuedouble != (double)(int32_t)expires_at->valuedouble) {
-        parsed = false;
+    if (cJSON_IsString(expires_at) && expires_at->valuestring != NULL) {
+        if (!parse_iso8601_utc_epoch(expires_at->valuestring, &candidate.expires_at)) {
+            parsed = false;
+        }
+    } else if (cJSON_IsNumber(expires_at) && expires_at->valuedouble > 0.0 &&
+               expires_at->valuedouble <= (double)UINT32_MAX &&
+               expires_at->valuedouble == (double)(uint32_t)expires_at->valuedouble) {
+        candidate.expires_at = (uint32_t)expires_at->valuedouble;
     } else {
-        candidate.expires_at = expires_at->valueint;
+        parsed = false;
     }
     cJSON_Delete(root);
     if (!parsed) {
@@ -304,7 +358,7 @@ static bool apply_platform_session_grant(const char *payload, size_t length,
     }
     session_grant = pending_grant;
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
-    const cJSON *grant_root = cJSON_Parse(payload);
+    cJSON *grant_root = cJSON_Parse(payload);
     accepted_server_utc[0] = '\0';
     if (grant_root != NULL) {
         copy_json_string(grant_root, "server_utc", accepted_server_utc,
@@ -396,8 +450,8 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
     char job_id[128];
     char agent_identity[128];
     char model_ready_at[64];
-    char server_utc[64];
-    char agent_monotonic[64];
+    char server_utc[64] = {0};
+    char agent_monotonic[64] = {0};
     char request_trace_id[sizeof(session_grant.trace_id)];
     char effective_server_utc[sizeof(session_grant.trace_id)];
     char effective_agent_monotonic[sizeof(session_grant.trace_id)];
@@ -408,22 +462,12 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
                   copy_json_string(root, "job_id", job_id, sizeof(job_id)) &&
                   copy_json_string(root, "agent_identity", agent_identity, sizeof(agent_identity)) &&
                   copy_json_string(root, "model_ready_at", model_ready_at, sizeof(model_ready_at)) &&
-                  copy_json_string(root, "server_utc", server_utc, sizeof(server_utc)) &&
-                  copy_json_string(root, "agent_monotonic", agent_monotonic, sizeof(agent_monotonic)) &&
                   copy_json_string(root, "trace_id", request_trace_id, sizeof(request_trace_id));
+    copy_json_string(root, "server_utc", server_utc, sizeof(server_utc));
+    copy_json_string(root, "agent_monotonic", agent_monotonic, sizeof(agent_monotonic));
     const cJSON *model_ready_at_json = cJSON_GetObjectItemCaseSensitive(root, "model_ready_at");
     if (!cJSON_IsString(model_ready_at_json) || model_ready_at_json->valuestring == NULL ||
         model_ready_at_json->valuestring[0] == '\0') {
-        parsed = false;
-    }
-    const cJSON *server_utc_json = cJSON_GetObjectItemCaseSensitive(root, "server_utc");
-    if (!cJSON_IsString(server_utc_json) || server_utc_json->valuestring == NULL ||
-        server_utc_json->valuestring[0] == '\0') {
-        parsed = false;
-    }
-    const cJSON *agent_monotonic_json = cJSON_GetObjectItemCaseSensitive(root, "agent_monotonic");
-    if (!cJSON_IsString(agent_monotonic_json) || agent_monotonic_json->valuestring == NULL ||
-        agent_monotonic_json->valuestring[0] == '\0') {
         parsed = false;
     }
     strlcpy(effective_server_utc,
@@ -736,9 +780,16 @@ void join_room(void)
     bool media_ready = false;
     if (p2_media_config_cache_load(&media_config)) {
         p2_media_config_status_t cached = p2_media_config_validate(&media_config, P2_DEVICE_ID, now_sec);
+        bool token_matches = p2_media_config_token_matches(&media_config);
         ESP_LOGI(TAG, "[P2] media config source=cache status=%s room=%s identity=%s",
                  p2_media_config_status_name(cached), media_config.room, media_config.identity);
-        media_ready = cached == P2_MEDIA_CONFIG_OK || cached == P2_MEDIA_CONFIG_REFRESH_DUE;
+        if (!token_matches) {
+            ESP_LOGW(TAG, "[P2] media config cache JWT mismatch; clearing cache");
+            p2_media_config_cache_clear();
+            cached = P2_MEDIA_CONFIG_INVALID;
+        }
+        media_ready = token_matches &&
+                      (cached == P2_MEDIA_CONFIG_OK || cached == P2_MEDIA_CONFIG_REFRESH_DUE);
     }
     if (!media_ready && p2_handshake_fetch_media(&media_config)) {
         ESP_LOGI(TAG, "[P2] media config source=handshake room=%s identity=%s",
@@ -757,20 +808,6 @@ void join_room(void)
         return;
     }
     strlcpy(current_room, media_config.room, sizeof(current_room));
-
-#ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
-    if (media_config.mode == P2_HANDSHAKE_MODE_DIRECT) {
-        esp_err_t mqtt_err = p2_mqtt_start(&media_config.mqtt, P2_DEVICE_ID, p2_mqtt_ca,
-                                           on_mqtt_session_grant, on_mqtt_session_ready,
-                                           on_mqtt_session_end, NULL);
-        if (mqtt_err == ESP_OK) {
-            ESP_LOGI(TAG, "[P2][MQTT] control plane start queued");
-        } else {
-            ESP_LOGE(TAG, "[P2][MQTT] control plane start failed err=%s",
-                     esp_err_to_name(mqtt_err));
-        }
-    }
-#endif
 
 #ifdef CONFIG_LK_P2_USE_DIRECT_LIVEKIT
     p2_transport_state_init(&p2_transport, P2_TRANSPORT_DIRECT_LIVEKIT, "trace-boot");
@@ -823,10 +860,22 @@ void join_room(void)
     }
     connect_res = livekit_room_connect(room_handle, res.server_url, res.token);
     livekit_sandbox_res_free(&res);
-#elif defined(LOCAL_LK_TOKEN)
-    connect_res = livekit_room_connect(room_handle, LOCAL_LK_SERVER_URL, LOCAL_LK_TOKEN);
 #else
     connect_res = livekit_room_connect(room_handle, media_config.endpoint, media_config.token);
+#endif
+
+#ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
+    if (media_config.mode == P2_HANDSHAKE_MODE_DIRECT) {
+        esp_err_t mqtt_err = p2_mqtt_start(&media_config.mqtt, P2_DEVICE_ID, p2_mqtt_ca,
+                                           on_mqtt_session_grant, on_mqtt_session_ready,
+                                           on_mqtt_session_end, NULL);
+        if (mqtt_err == ESP_OK) {
+            ESP_LOGI(TAG, "[P2][MQTT] control plane start queued");
+        } else {
+            ESP_LOGE(TAG, "[P2][MQTT] control plane start failed err=%s",
+                     esp_err_to_name(mqtt_err));
+        }
+    }
 #endif
 
     if (connect_res != LIVEKIT_ERR_NONE) {

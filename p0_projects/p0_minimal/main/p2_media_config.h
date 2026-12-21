@@ -58,6 +58,7 @@ typedef enum {
 bool p2_media_config_parse(const char *json, size_t length,
                            const char *expected_device_id,
                            p2_media_config_t *output);
+bool p2_media_config_token_matches(const p2_media_config_t *config);
 p2_handshake_shape_t p2_handshake_detect_shape(const char *json, size_t length);
 bool p2_media_config_parse_gateway(const char *json, size_t length,
                                    const char *expected_device_id,

@@ -74,8 +74,18 @@ class P2PlatformGrantTest(unittest.TestCase):
             "                                          char *reason_out, size_t reason_size)\n{",
         )
         self.assertIn("session grant rejected reason=%s trace_id=%s", reject_body)
-        self.assertIn("expires_at->valueint", body)
-        self.assertIn("valuedouble", body)
+        self.assertIn("parse_iso8601_utc_epoch", body)
+        self.assertIn("cJSON_IsString(expires_at)", body)
+        self.assertIn("cJSON_IsNumber(expires_at)", body)
+
+    def test_grant_accepts_platform_iso8601_expiry(self):
+        body = self.function_body(
+            EXAMPLE,
+            "static bool parse_iso8601_utc_epoch(const char *value, uint32_t *out)\n{",
+        )
+        self.assertIn('"%4u-%2u-%2uT%2u:%2u:%2u"', body)
+        self.assertIn("value[19] != 'Z' && value[19] != '.'", body)
+        self.assertIn("epoch > UINT32_MAX", body)
 
     def test_expired_grant_reports_explicit_reason(self):
         self.assertIn("P2_SESSION_GRANT_REASON_EXPIRED", GRANT_SOURCE)

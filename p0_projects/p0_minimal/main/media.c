@@ -1,5 +1,6 @@
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "codec_init.h"
 #include "av_render_default.h"
 #include "esp_audio_dec_default.h"
@@ -12,6 +13,9 @@
 
 #include "media.h"
 #include "afe_wake.h"
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+#include "sim_call_pcm.h"
+#endif
 
 static const char *TAG = "media";
 
@@ -21,8 +25,6 @@ static const char *TAG = "media";
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
 #define SIM_CALL_SAMPLE_RATE 16000
 #define SIM_CALL_FRAME_MS 20U
-#define SIM_CALL_TONE_HZ 440U
-#define SIM_CALL_TONE_AMPLITUDE 4000
 #define SIM_CALL_LOG_INTERVAL_FRAMES 50U
 
 static volatile bool sim_call_active;
@@ -41,7 +43,7 @@ static int sim_render_event_cb(av_render_event_t event, void *ctx)
     }
     sim_call_downlink_events++;
     if (sim_call_first_downlink_ms == 0) {
-        sim_call_first_downlink_ms = (uint32_t)esp_log_timestamp();
+        sim_call_first_downlink_ms = (uint32_t)(esp_timer_get_time() / 1000);
         ESP_LOGI(TAG, "[P2][SIM_CALL] first downlink audio render event");
     }
     return 0;
@@ -123,26 +125,19 @@ static esp_capture_err_t p1_source_read_frame(esp_capture_audio_src_if_t *src,
         size_t samples = frame->size / sizeof(int16_t);
         int16_t *out = (int16_t *)frame->data;
         for (size_t i = 0; i < samples; ++i) {
-            uint32_t phase = sim_call_phase + i;
-            uint32_t index = (phase * SIM_CALL_TONE_HZ) / SIM_CALL_SAMPLE_RATE;
-            uint32_t table_index = index % 16U;
-            static const int16_t tone_table[16] = {
-                0, 2317, 4000, 4000, 2317, 0, -2317, -4000,
-                -4000, -2317, 0, 2317, 4000, 4000, 2317, 0
-            };
-            out[i] = tone_table[table_index];
+            out[i] = sim_call_pcm[(sim_call_phase + (uint32_t)i) % SIM_CALL_PCM_SAMPLES];
         }
-        sim_call_phase = (sim_call_phase + (uint32_t)samples) % SIM_CALL_SAMPLE_RATE;
+        sim_call_phase = (sim_call_phase + (uint32_t)samples) % SIM_CALL_PCM_SAMPLES;
         sim_call_uplink_frames++;
         sim_call_uplink_samples += (uint32_t)samples;
         if (sim_call_first_uplink_ms == 0) {
-            sim_call_first_uplink_ms = (uint32_t)(esp_log_timestamp());
+            sim_call_first_uplink_ms = (uint32_t)(esp_timer_get_time() / 1000);
         }
         if ((sim_call_uplink_frames % SIM_CALL_LOG_INTERVAL_FRAMES) == 0) {
             ESP_LOGI(TAG, "[P2][SIM_CALL] uplink frames=%u samples=%u elapsed_ms=%u",
                      (unsigned)sim_call_uplink_frames,
                      (unsigned)sim_call_uplink_samples,
-                     (unsigned)((esp_log_timestamp()) - sim_call_first_uplink_ms));
+                     (unsigned)((esp_timer_get_time() / 1000) - sim_call_first_uplink_ms));
         }
         return ESP_CAPTURE_ERR_OK;
     }
@@ -286,8 +281,8 @@ void p1_simulated_call_start(void)
 {
     p1_simulated_call_reset();
     sim_call_active = true;
-    ESP_LOGI(TAG, "[P2][SIM_CALL] start reason=LINK_STATE_MACHINE_TEST_ONLY frame_ms=%u",
-             (unsigned)SIM_CALL_FRAME_MS);
+    ESP_LOGI(TAG, "[P2][SIM_CALL] start reason=LINK_STATE_MACHINE_TEST_ONLY frame_ms=%u pcm_samples=%u",
+             (unsigned)SIM_CALL_FRAME_MS, (unsigned)SIM_CALL_PCM_SAMPLES);
 }
 
 void p1_simulated_call_stop(const char *stage)

@@ -339,7 +339,7 @@ signal_handle_t signal_init(const signal_options_t *options)
     // URL will be set on connect
     static esp_websocket_client_config_t ws_config = {
         .buffer_size = SIGNAL_WS_BUFFER_SIZE,
-        .task_stack = 16 * 1024,
+        .task_stack = 8 * 1024,
         .disable_pingpong_discon = true,
         .network_timeout_ms = SIGNAL_WS_NETWORK_TIMEOUT_MS,
         .disable_auto_reconnect = true,
@@ -425,6 +425,9 @@ signal_err_t signal_connect(signal_handle_t handle, const char* server_url, cons
         free(header_string);
     }
 
+    ESP_LOGI(TAG, "WS heap before start: internal_free=%u internal_largest=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     if (esp_websocket_client_start(sg->ws) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start WebSocket");
         return SIGNAL_ERR_WEBSOCKET;

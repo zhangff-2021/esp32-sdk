@@ -80,6 +80,18 @@ class P2MediaConfigTest(unittest.TestCase):
         source = self.media_source()
         static_parse = source.split("bool p2_media_config_use_static(", 1)[1]
         self.assertIn("output->mode = P2_HANDSHAKE_MODE_DIRECT", static_parse)
+        self.assertIn("#ifndef CONFIG_LK_P2_ALLOW_STATIC_MEDIA_BYPASS", static_parse)
+        self.assertIn("return false;", static_parse.split("#ifndef CONFIG_LK_P2_ALLOW_STATIC_MEDIA_BYPASS", 1)[1])
+
+    def test_cache_jwt_room_and_identity_must_match(self):
+        source = self.media_source()
+        self.assertIn("bool p2_media_config_token_matches", source)
+        self.assertIn('jwt_claim_matches(config->token, "video", "room", config->room)', source)
+        self.assertIn('jwt_claim_matches(config->token, NULL, "sub", config->identity)', source)
+        example = (MAIN / "example.c").read_text(encoding="utf-8")
+        self.assertIn("p2_media_config_token_matches(&media_config)", example)
+        self.assertIn("[P2] media config cache JWT mismatch; clearing cache", example)
+        self.assertIn("p2_media_config_cache_clear();", example)
 
     def test_cache_persists_through_nvs_blob(self):
         source = SOURCE.read_text(encoding="utf-8")
@@ -97,6 +109,12 @@ class P2MediaConfigTest(unittest.TestCase):
         source = (MAIN / "p2_handshake.c").read_text(encoding="utf-8")
         self.assertIn('#include "esp_crt_bundle.h"', source)
         self.assertIn(".crt_bundle_attach = esp_crt_bundle_attach", source)
+
+    def test_handshake_collects_body_during_perform(self):
+        source = (MAIN / "p2_handshake.c").read_text(encoding="utf-8")
+        self.assertIn(".event_handler = handshake_http_event_handler", source)
+        self.assertIn("HTTP_EVENT_ON_DATA", source)
+        self.assertNotIn("esp_http_client_read(client", source)
 
 
 if __name__ == "__main__":

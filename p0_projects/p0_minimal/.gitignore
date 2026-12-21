@@ -4,6 +4,7 @@
 **/token_local.h
 **/p2_media_local_config.h
 **/p2_device_local_config.h
+**/sim_call_pcm.h
 **/build
 **/managed_components
 **/dependencies.lock

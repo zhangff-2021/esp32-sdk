@@ -35,16 +35,32 @@ static const char *TAG = "p2_handshake";
 
 #define P2_HANDSHAKE_RESPONSE_MAX 8192u
 
-static bool append_response(char *buffer, size_t capacity, size_t *used,
-                            const char *data, int length)
+typedef struct {
+    char *buffer;
+    size_t capacity;
+    size_t used;
+    bool overflow;
+} handshake_response_t;
+
+static esp_err_t handshake_http_event_handler(esp_http_client_event_t *event)
 {
-    if (length <= 0 || *used + (size_t)length >= capacity) {
-        return false;
+    if (event == NULL || event->event_id != HTTP_EVENT_ON_DATA ||
+        event->data == NULL || event->data_len <= 0) {
+        return ESP_OK;
     }
-    memcpy(buffer + *used, data, (size_t)length);
-    *used += (size_t)length;
-    buffer[*used] = '\0';
-    return true;
+    handshake_response_t *response = (handshake_response_t *)event->user_data;
+    if (response == NULL || response->buffer == NULL) {
+        return ESP_OK;
+    }
+    size_t length = (size_t)event->data_len;
+    if (response->used + length >= response->capacity) {
+        response->overflow = true;
+        return ESP_OK;
+    }
+    memcpy(response->buffer + response->used, event->data, length);
+    response->used += length;
+    response->buffer[response->used] = '\0';
+    return ESP_OK;
 }
 
 bool p2_handshake_fetch_media(p2_media_config_t *output)
@@ -52,6 +68,20 @@ bool p2_handshake_fetch_media(p2_media_config_t *output)
     if (output == NULL || P2_DEVICE_ID[0] == '\0' || P2_DEVICE_PSK[0] == '\0') {
         return false;
     }
+    char *response = heap_caps_malloc(P2_HANDSHAKE_RESPONSE_MAX + 1, MALLOC_CAP_SPIRAM);
+    if (response == NULL) {
+        response = malloc(P2_HANDSHAKE_RESPONSE_MAX + 1);
+    }
+    if (response == NULL) {
+        return false;
+    }
+    response[0] = '\0';
+    handshake_response_t response_ctx = {
+        .buffer = response,
+        .capacity = P2_HANDSHAKE_RESPONSE_MAX + 1,
+        .used = 0,
+        .overflow = false,
+    };
     char authorization[600];
     snprintf(authorization, sizeof(authorization), "Bearer %s", P2_DEVICE_PSK);
     esp_http_client_config_t config = {
@@ -59,9 +89,12 @@ bool p2_handshake_fetch_media(p2_media_config_t *output)
         .method = HTTP_METHOD_POST,
         .timeout_ms = 15000,
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .event_handler = handshake_http_event_handler,
+        .user_data = &response_ctx,
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (client == NULL) {
+        free(response);
         return false;
     }
     esp_http_client_set_header(client, "device-id", P2_DEVICE_ID);
@@ -76,40 +109,25 @@ bool p2_handshake_fetch_media(p2_media_config_t *output)
     if (err != ESP_OK || status != 200) {
         ESP_LOGE(TAG, "handshake failed err=%s status=%d", esp_err_to_name(err), status);
         esp_http_client_cleanup(client);
+        free(response);
         return false;
     }
-    char *response = heap_caps_malloc(P2_HANDSHAKE_RESPONSE_MAX + 1, MALLOC_CAP_SPIRAM);
-    if (response == NULL) {
-        response = malloc(P2_HANDSHAKE_RESPONSE_MAX + 1);
-    }
-    if (response == NULL) {
+    if (response_ctx.overflow) {
+        ESP_LOGE(TAG, "handshake response too large");
         esp_http_client_cleanup(client);
+        free(response);
         return false;
     }
-    size_t used = 0;
-    char chunk[512];
     bool ok = false;
-    while (true) {
-        int read = esp_http_client_read(client, chunk, sizeof(chunk));
-        if (read < 0) {
-            break;
-        }
-        if (read == 0) {
-            p2_handshake_shape_t shape = p2_handshake_detect_shape(response, used);
-            if (shape == P2_HANDSHAKE_SHAPE_DIRECT) {
-                ok = p2_media_config_parse(response, used, P2_DEVICE_ID, output);
-            } else if (shape == P2_HANDSHAKE_SHAPE_GATEWAY) {
-                ok = p2_media_config_parse_gateway(response, used, P2_DEVICE_ID, output);
-            } else {
-                ESP_LOGE(TAG, "handshake shape rejected: %s",
-                         p2_handshake_shape_name(shape));
-                ok = false;
-            }
-            break;
-        }
-        if (!append_response(response, P2_HANDSHAKE_RESPONSE_MAX, &used, chunk, read)) {
-            break;
-        }
+    p2_handshake_shape_t shape = p2_handshake_detect_shape(response, response_ctx.used);
+    if (shape == P2_HANDSHAKE_SHAPE_DIRECT) {
+        ok = p2_media_config_parse(response, response_ctx.used, P2_DEVICE_ID, output);
+    } else if (shape == P2_HANDSHAKE_SHAPE_GATEWAY) {
+        ok = p2_media_config_parse_gateway(response, response_ctx.used, P2_DEVICE_ID, output);
+    } else {
+        ESP_LOGE(TAG, "handshake shape rejected: %s bytes=%u",
+                 p2_handshake_shape_name(shape), (unsigned)response_ctx.used);
+        ok = false;
     }
     free(response);
     esp_http_client_cleanup(client);
