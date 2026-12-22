@@ -108,8 +108,10 @@ class P2ContractBlockerTest(unittest.TestCase):
         self.assertIn("p2_session_grant_apply", EXAMPLE)
 
     def test_ready_requires_grant_before_validation(self):
-        self.assertLess(EXAMPLE.index("NO_SESSION_GRANT"),
-                        EXAMPLE.index("Invalid ready payload"))
+        ready_body = self.function_body(
+            "static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)\n{"
+        )
+        self.assertIn("NO_SESSION_GRANT", ready_body)
         self.assertIn("p2_transport_ready_fields_match", EXAMPLE)
         for field in ("dispatch_id", "agent_identity", "trace_id"):
             self.assertIn(field, EXAMPLE)

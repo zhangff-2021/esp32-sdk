@@ -110,6 +110,35 @@ bool p2_transport_apply_session_grant(p2_transport_state_t *state,
     return true;
 }
 
+bool p2_transport_apply_direct_dispatch(p2_transport_state_t *state,
+                                        const char *wake_id,
+                                        const char *room,
+                                        const char *identity,
+                                        const char *dispatch_id,
+                                        const char *job_id,
+                                        const char *agent_identity,
+                                        const char *trace_id)
+{
+    if (!begin_transition(state) || state->active != P2_TRANSPORT_DIRECT_LIVEKIT ||
+        state->call_state != P2_CALL_STATE_WAKING ||
+        !field_equal(state->session.wake_id, wake_id) ||
+        !field_set(room) || !field_set(identity) || !field_set(dispatch_id) ||
+        !field_equal(state->session.trace_id, trace_id)) {
+        return false;
+    }
+    copy_field(state->session.room, sizeof(state->session.room), room);
+    copy_field(state->session.dispatch_id, sizeof(state->session.dispatch_id), dispatch_id);
+    copy_field(state->session.job_id, sizeof(state->session.job_id), job_id);
+    copy_field(state->session.agent_identity, sizeof(state->session.agent_identity),
+               agent_identity);
+    copy_field(state->session.trace_id, sizeof(state->session.trace_id), trace_id);
+    state->ready_seen = false;
+    state->ready_caller_bound = false;
+    state->capturer = P2_CAPTURER_LIVE;
+    state->call_state = P2_CALL_STATE_IN_CALL;
+    return true;
+}
+
 bool p2_transport_ready_caller_authorized(p2_transport_state_t *state,
                                           const char *caller_identity,
                                           const char *ready_agent_identity)

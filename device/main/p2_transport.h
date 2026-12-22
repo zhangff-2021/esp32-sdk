@@ -82,6 +82,15 @@ bool p2_transport_apply_session_grant(p2_transport_state_t *state,
                                       const char *agent_identity,
                                       const char *trace_id);
 
+bool p2_transport_apply_direct_dispatch(p2_transport_state_t *state,
+                                        const char *wake_id,
+                                        const char *room,
+                                        const char *identity,
+                                        const char *dispatch_id,
+                                        const char *job_id,
+                                        const char *agent_identity,
+                                        const char *trace_id);
+
 bool p2_transport_ready_fields_match(const char *ready_session_id,
                                      const char *ready_wake_id,
                                      const char *ready_room,

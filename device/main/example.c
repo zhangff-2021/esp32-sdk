@@ -16,6 +16,9 @@
 #include "example.h"
 #include "p1_ready.h"
 #include "p2_transport.h"
+#include "p2_direct_dispatch.h"
+#include "p2_direct_dispatch_metrics.h"
+#include "p2_dispatch_credential.h"
 #include "p2_media_config.h"
 #include "p2_handshake.h"
 #include "p2_session_grant.h"
@@ -35,6 +38,10 @@
 
 #ifndef P2_ALLOWED_READY_CALLER
 #define P2_ALLOWED_READY_CALLER "agent-frontdesk"
+#endif
+
+#ifndef P2_DIRECT_DISPATCH_AGENT
+#define P2_DIRECT_DISPATCH_AGENT "frontdesk"
 #endif
 
 #define P2_READY_TIMEOUT_MS 15000U
@@ -96,6 +103,7 @@ static char accepted_server_utc[64];
 static char accepted_agent_monotonic[64];
 static p2_transport_state_t p2_transport;
 static uint32_t ready_deadline_ms;
+static bool direct_dispatch_active;
 
 static void log_p2_transport(const char *stage);
 static void clear_session_locals(void);
@@ -427,10 +435,6 @@ static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
 {
     (void)ctx;
-    if (!p2_session_grant_is_valid(&session_grant, (uint32_t)time(NULL))) {
-        livekit_rpc_return_error("NO_SESSION_GRANT");
-        return;
-    }
     const char *payload = invocation != NULL ? invocation->payload : NULL;
     if (payload == NULL) {
         livekit_rpc_return_error("Missing payload");
@@ -473,14 +477,17 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
             server_utc[0] != '\0' ? server_utc : model_ready_at,
             sizeof(effective_server_utc));
     strlcpy(effective_agent_monotonic,
-            agent_monotonic[0] != '\0' ? agent_monotonic : "unknown",
-            sizeof(effective_agent_monotonic));
+             agent_monotonic[0] != '\0' ? agent_monotonic : "unknown",
+             sizeof(effective_agent_monotonic));
     cJSON_Delete(root);
     if (!parsed) {
         livekit_rpc_return_error("Invalid ready payload");
         return;
     }
-
+    if (!p2_session_grant_is_valid(&session_grant, (uint32_t)time(NULL))) {
+        livekit_rpc_return_error("NO_SESSION_GRANT");
+        return;
+    }
     p1_ready_signal_t signal = {
         .session_id = session_id,
         .wake_id = wake_id,
@@ -573,7 +580,13 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
         livekit_rpc_return_error("READY_NOT_ACCEPTED");
         return;
     }
-
+    ESP_LOGI(TAG,
+             "[P2][OBSERVABILITY] agent_ready source=%s wake_id=%s room=%s dispatch_id=%s "
+             "job_id=%s agent_identity=%s trace_id=%s server_utc=%s agent_monotonic=%s "
+             "reason=OBSERVABILITY_ONLY",
+             invocation->caller_identity != NULL ? invocation->caller_identity : "unknown",
+             wake_id, room, dispatch_id, job_id, agent_identity, request_trace_id,
+             effective_server_utc, effective_agent_monotonic);
     strlcpy(accepted_ready_session_id, session_id, sizeof(accepted_ready_session_id));
     strlcpy(accepted_ready_wake_id, wake_id, sizeof(accepted_ready_wake_id));
     strlcpy(accepted_room, room, sizeof(accepted_room));
@@ -612,6 +625,10 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
 
 void handle_ready_timeout(void)
 {
+#ifdef CONFIG_LK_P2_DIRECT_DISPATCH
+    (void)ready_deadline_ms;
+    return;
+#else
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
     if (ready_deadline_ms == 0 || now_ms < ready_deadline_ms) {
         return;
@@ -621,6 +638,7 @@ void handle_ready_timeout(void)
     }
     clear_session_locals();
     log_p2_transport("ready_timeout");
+#endif
 }
 
 void handle_wake_detected(int wake_word_index, int wakenet_model_index)
@@ -631,14 +649,14 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
         return;
     }
     last_wake_ms = now_ms;
-    if (accepted_ready || wake_armed || !p2_transport.room_kept ||
+    if (accepted_ready || wake_armed || direct_dispatch_active || !p2_transport.room_kept ||
         p2_transport.call_state != P2_CALL_STATE_IDLE) {
         ESP_LOGW(TAG, "[P2] wake ignored state=%s accepted_ready=%d",
                  p2_call_state_name(p2_transport.call_state), accepted_ready ? 1 : 0);
         return;
     }
     snprintf(current_wake_id, sizeof(current_wake_id), "W-%lu", (unsigned long)now_ms);
-    snprintf(session_grant.trace_id, sizeof(session_grant.trace_id), "trace-%lu",
+    snprintf(p2_transport.session.trace_id, sizeof(p2_transport.session.trace_id), "trace-%lu",
              (unsigned long)now_ms);
     current_wake_ts_ms = now_ms;
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
@@ -647,26 +665,70 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
     agent_ready_ms = 0;
     live_transition_ms = 0;
 #endif
-    wake_armed = true;
-    if (!p2_transport_begin_wake(&p2_transport, current_wake_id, session_grant.trace_id)) {
-        wake_armed = false;
+    if (!p2_transport_begin_wake(&p2_transport, current_wake_id,
+                                 p2_transport.session.trace_id)) {
         current_wake_id[0] = '\0';
         return;
     }
+#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
+    direct_dispatch_active = true;
+    p2_direct_dispatch_response_t dispatch_response;
+    bool dispatched = p2_direct_dispatch_create(media_config.endpoint, current_room,
+                                                P2_DEVICE_ID, media_config.identity,
+                                                P2_DIRECT_DISPATCH_AGENT, current_wake_id,
+                                                p2_transport.session.trace_id,
+                                                &dispatch_response);
+    if (!dispatched) {
+        ESP_LOGE(TAG, "[P2] direct dispatch failed result=%s wake_id=%s trace_id=%s",
+                 p2_direct_dispatch_result_name(dispatch_response.result),
+                 current_wake_id, p2_transport.session.trace_id);
+        direct_dispatch_active = false;
+        p2_transport_apply_hangup(&p2_transport);
+        current_wake_id[0] = '\0';
+        return;
+    }
+    if (!p2_transport_apply_direct_dispatch(&p2_transport, current_wake_id, current_room,
+                                            media_config.identity, dispatch_response.dispatch_id,
+                                            dispatch_response.job_id,
+                                            dispatch_response.agent_identity,
+                                            p2_transport.session.trace_id)) {
+        ESP_LOGE(TAG, "[P2] direct dispatch state transition rejected wake_id=%s trace_id=%s",
+                 current_wake_id, p2_transport.session.trace_id);
+        direct_dispatch_active = false;
+        p2_transport_apply_hangup(&p2_transport);
+        current_wake_id[0] = '\0';
+        return;
+    }
+    p1_media_set_live();
+    p2_direct_dispatch_log_stage(P2_DIRECT_DISPATCH_STAGE_WAKE_TO_LIVE,
+                                 p2_transport.session.trace_id, current_wake_id,
+                                 P2_DEVICE_ID, current_room, media_config.identity,
+                                 dispatch_response.dispatch_id, dispatch_response.job_id,
+                                 dispatch_response.agent_identity, "SUCCESS", "",
+                                 monotonic_ms() - current_wake_ts_ms);
+    ESP_LOGI(TAG,
+             "[P2] wake detected word=%d model=%d wake_id=%s wake_ts=%u trace_id=%s "
+             "dispatch_id=%s state=LIVE first_audio_may_be_lost=1",
+             wake_word_index, wakenet_model_index, current_wake_id,
+             current_wake_ts_ms, p2_transport.session.trace_id,
+             dispatch_response.dispatch_id);
+#else
+    wake_armed = true;
 #ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
     if (p2_mqtt_publish_wake(P2_DEVICE_ID, current_wake_id,
-                             current_wake_ts_ms, session_grant.trace_id)) {
+                             current_wake_ts_ms, p2_transport.session.trace_id)) {
         ESP_LOGI(TAG, "[P2][MQTT] wake queued wake_id=%s trace_id=%s",
-                 current_wake_id, session_grant.trace_id);
+                 current_wake_id, p2_transport.session.trace_id);
     } else {
         ESP_LOGE(TAG, "[P2][MQTT] wake queue failed wake_id=%s trace_id=%s",
-                 current_wake_id, session_grant.trace_id);
+                 current_wake_id, p2_transport.session.trace_id);
     }
 #endif
     ESP_LOGI(TAG,
              "[P2] wake detected word=%d model=%d wake_id=%s wake_ts=%u trace_id=%s state=WAIT_GRANT",
              wake_word_index, wakenet_model_index, current_wake_id,
-             current_wake_ts_ms, session_grant.trace_id);
+             current_wake_ts_ms, p2_transport.session.trace_id);
+#endif
     logMemoryAndStacks("wake_detected");
     log_p2_transport("wake_detected");
 }
@@ -712,6 +774,7 @@ static void clear_session_locals(void)
 {
     accepted_ready = false;
     wake_armed = false;
+    direct_dispatch_active = false;
     ready_deadline_ms = 0;
     current_wake_ts_ms = 0;
     current_wake_id[0] = '\0';
@@ -733,7 +796,8 @@ static void clear_session_locals(void)
 
 static void commit_session_end_ex(const char *stage, bool publish_hangup)
 {
-    if (!accepted_ready && p2_transport.call_state == P2_CALL_STATE_IDLE) {
+    if (!accepted_ready && !direct_dispatch_active &&
+        p2_transport.call_state == P2_CALL_STATE_IDLE) {
         return;
     }
 #ifdef CONFIG_LK_P2_USE_MQTT_CONTROL

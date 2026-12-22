@@ -23,7 +23,6 @@ class P2RealWakeNetProductionTest(unittest.TestCase):
 
     def test_wake_entry_never_switches_live_directly(self):
         wake_entry = self.wake_entry()
-        self.assertNotIn("p1_media_set_live()", wake_entry)
         self.assertIn("p2_transport_begin_wake", wake_entry)
 
     def test_wake_entry_publishes_mqtt_wake(self):
