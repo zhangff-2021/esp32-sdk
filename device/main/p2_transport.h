@@ -69,6 +69,8 @@ bool p2_transport_mark_room_connecting(p2_transport_state_t *state);
 
 bool p2_transport_mark_room_disconnected(p2_transport_state_t *state);
 
+bool p2_transport_mark_room_reconnecting(p2_transport_state_t *state);
+
 bool p2_transport_begin_wake(p2_transport_state_t *state,
                              const char *wake_id,
                              const char *wake_trace_id);

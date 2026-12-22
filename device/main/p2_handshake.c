@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_crt_bundle.h"
+#include "cJSON.h"
 #include "p2_media_config.h"
 
 #if __has_include("p2_device_local_config.h")
@@ -65,6 +66,13 @@ static esp_err_t handshake_http_event_handler(esp_http_client_event_t *event)
 
 bool p2_handshake_fetch_media(p2_media_config_t *output)
 {
+    return p2_handshake_fetch_media_with_request(output, "", "");
+}
+
+bool p2_handshake_fetch_media_with_request(p2_media_config_t *output,
+                                           const char *request_id,
+                                           const char *trace_id)
+{
     if (output == NULL || P2_DEVICE_ID[0] == '\0' || P2_DEVICE_PSK[0] == '\0') {
         return false;
     }
@@ -103,9 +111,29 @@ bool p2_handshake_fetch_media(p2_media_config_t *output)
     esp_http_client_set_header(client, "authorization", authorization);
     esp_http_client_set_header(client, "content-type", "application/json");
     esp_http_client_set_header(client, "accept", "application/json");
-    esp_http_client_set_post_field(client, "{}", 2);
+    cJSON *request = cJSON_CreateObject();
+    if (request == NULL) {
+        esp_http_client_cleanup(client);
+        free(response);
+        return false;
+    }
+    if (request_id != NULL && request_id[0] != '\0') {
+        cJSON_AddStringToObject(request, "request_id", request_id);
+    }
+    if (trace_id != NULL && trace_id[0] != '\0') {
+        cJSON_AddStringToObject(request, "trace_id", trace_id);
+    }
+    char *post_field = cJSON_PrintUnformatted(request);
+    cJSON_Delete(request);
+    if (post_field == NULL) {
+        esp_http_client_cleanup(client);
+        free(response);
+        return false;
+    }
+    esp_http_client_set_post_field(client, post_field, (int)strlen(post_field));
     esp_err_t err = esp_http_client_perform(client);
     int status = esp_http_client_get_status_code(client);
+    free(post_field);
     if (err != ESP_OK || status != 200) {
         ESP_LOGE(TAG, "handshake failed err=%s status=%d", esp_err_to_name(err), status);
         esp_http_client_cleanup(client);
@@ -133,7 +161,14 @@ bool p2_handshake_fetch_media(p2_media_config_t *output)
     esp_http_client_cleanup(client);
     if (ok && output->mode == P2_HANDSHAKE_MODE_DIRECT) {
         output->acquired_at_sec = (uint32_t)time(NULL);
-        p2_media_config_cache_save(output);
+        if (request_id != NULL && request_id[0] != '\0' &&
+            output->last_request_id[0] == '\0') {
+            strlcpy(output->last_request_id, request_id, sizeof(output->last_request_id));
+        }
+        if (trace_id != NULL && trace_id[0] != '\0' &&
+            output->trace_id[0] == '\0') {
+            strlcpy(output->trace_id, trace_id, sizeof(output->trace_id));
+        }
         ESP_LOGI(TAG, "handshake ready mode=%s room=%s identity=%s",
                  p2_handshake_mode_name(output->mode), output->room, output->identity);
     } else if (ok) {

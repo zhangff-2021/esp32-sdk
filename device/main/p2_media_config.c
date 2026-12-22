@@ -215,6 +215,21 @@ bool p2_media_config_parse(const char *json, size_t length,
               cJSON_IsNumber(expires_in) && expires_in->valueint > 0;
     ok = ok && parse_mqtt_config(mqtt, &parsed.mqtt);
     if (ok) {
+        const cJSON *trace_id = cJSON_GetObjectItemCaseSensitive(root, "trace_id");
+        if (!cJSON_IsString(trace_id)) {
+            trace_id = cJSON_GetObjectItemCaseSensitive(media, "trace_id");
+        }
+        if (cJSON_IsString(trace_id) && trace_id->valuestring != NULL) {
+            strlcpy(parsed.trace_id, trace_id->valuestring, sizeof(parsed.trace_id));
+        }
+        const cJSON *request_id = cJSON_GetObjectItemCaseSensitive(root, "request_id");
+        if (!cJSON_IsString(request_id)) {
+            request_id = cJSON_GetObjectItemCaseSensitive(media, "request_id");
+        }
+        if (cJSON_IsString(request_id) && request_id->valuestring != NULL) {
+            strlcpy(parsed.last_request_id, request_id->valuestring,
+                    sizeof(parsed.last_request_id));
+        }
         strlcpy(parsed.device_id, expected_device_id, sizeof(parsed.device_id));
         parsed.expires_in = (uint32_t)expires_in->valueint;
         parsed.acquired_at_sec = 0;

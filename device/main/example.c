@@ -46,6 +46,17 @@
 #endif
 
 #define P2_READY_TIMEOUT_MS 15000U
+#define P2_RETRY_COOLDOWN_MS 30000ULL
+#define P2_TOKEN_RENEWAL_MIN_INTERVAL_MS 10000ULL
+#ifndef CONFIG_LK_P2_TOKEN_REFRESH_MARGIN_SEC
+#define CONFIG_LK_P2_TOKEN_REFRESH_MARGIN_SEC 3600
+#endif
+#ifndef CONFIG_LK_P2_RECONNECT_MAX_ATTEMPTS
+#define CONFIG_LK_P2_RECONNECT_MAX_ATTEMPTS 5
+#endif
+#ifndef CONFIG_LK_P2_RECONNECT_BACKOFF_MS
+#define CONFIG_LK_P2_RECONNECT_BACKOFF_MS 2000
+#endif
 #ifndef CONFIG_LK_POC_SIMULATED_WAKE_DELAY_MS
 #define CONFIG_LK_POC_SIMULATED_WAKE_DELAY_MS 20000
 #endif
@@ -103,6 +114,11 @@ static uint32_t monotonic_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+static uint64_t monotonic_ms64(void)
+{
+    return (uint64_t)(esp_timer_get_time() / 1000);
+}
+
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
 static bool simulated_wake_pending;
 static uint32_t simulated_wake_due_ms;
@@ -147,7 +163,18 @@ static char accepted_agent_monotonic[64];
 static p2_transport_state_t p2_transport;
 static uint32_t ready_deadline_ms;
 static bool direct_dispatch_active;
+#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
 static p2_wake_dedupe_t wake_dedupe;
+#endif
+static uint32_t reconnect_attempts;
+static uint64_t reconnect_due_ms;
+static bool reconnect_pending;
+static uint64_t token_expires_monotonic_ms;
+static uint64_t token_renewal_retry_ms;
+static uint64_t token_last_renewed_ms;
+static uint32_t token_renewal_attempts;
+static char token_request_id[64];
+static char token_trace_id[64];
 #if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
 static uint32_t dedupe_wake_seq;
 static uint32_t direct_agent_join_deadline_ms;
@@ -157,6 +184,16 @@ static uint32_t direct_dispatch_retry_count;
 #endif
 
 static void log_p2_transport(const char *stage);
+static bool schedule_reconnect_attempt(const char *reason);
+static uint64_t monotonic_ms64(void);
+static bool token_refresh_due(uint64_t now_ms);
+static void update_token_deadline(void);
+static void set_token_deadline_from_expires_in(uint32_t expires_in);
+static uint32_t token_remaining_sec(uint64_t now_ms);
+static uint64_t bounded_backoff_ms(uint32_t exponent);
+static bool renew_media_token(const char *reason);
+static void handle_token_renewal(void);
+static void handle_reconnect_retry(void);
 static void clear_session_locals(void);
 static bool end_current_session(p2_session_end_reason_t reason, bool publish_hangup);
 static bool apply_platform_session_grant(const char *payload, size_t length,
@@ -211,7 +248,20 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
     (void)ctx;
     ESP_LOGI(TAG, "Room state changed: %s", livekit_connection_state_str(state));
     if (state == LIVEKIT_CONNECTION_STATE_CONNECTED) {
+        bool reconnect_completed = reconnect_pending;
         p2_transport_mark_room_connected(&p2_transport);
+        reconnect_pending = false;
+        reconnect_attempts = 0;
+        reconnect_due_ms = 0;
+        token_renewal_retry_ms = 0;
+        token_renewal_attempts = 0;
+        if (reconnect_completed) {
+            ESP_LOGI(TAG,
+                     "[P2][RECONNECT] connected room=%s identity=%s capturer=%s room_kept=%d",
+                     current_room, media_config.identity,
+                     p2_capturer_state_name(p2_transport.capturer),
+                     p2_transport.room_kept ? 1 : 0);
+        }
         log_memory_info("connected");
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
         room_connected_ms = monotonic_ms();
@@ -228,17 +278,33 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
 #endif
     }
 
+    if (state == LIVEKIT_CONNECTION_STATE_RECONNECTING) {
+        p2_transport_mark_room_reconnecting(&p2_transport);
+        ESP_LOGW(TAG,
+                 "[P2][RECONNECT] sdk reconnecting state=%s room=%s identity=%s "
+                 "token_remaining_s=%u",
+                 p2_call_state_name(p2_transport.call_state),
+                 current_room, media_config.identity,
+                 (unsigned)token_remaining_sec(monotonic_ms64()));
+        return;
+    }
+
     livekit_failure_reason_t reason = livekit_room_get_failure_reason(room_handle);
     if (reason != LIVEKIT_FAILURE_REASON_NONE) {
         ESP_LOGE(TAG, "Failure reason: %s", livekit_failure_reason_str(reason));
     }
-    if (state == LIVEKIT_CONNECTION_STATE_DISCONNECTED) {
+    if (state == LIVEKIT_CONNECTION_STATE_DISCONNECTED ||
+        state == LIVEKIT_CONNECTION_STATE_FAILED) {
         p2_transport_mark_room_disconnected(&p2_transport);
         end_current_session(P2_SESSION_END_DISCONNECTED, false);
+        if (!leaving_room && media_config.mode == P2_HANDSHAKE_MODE_DIRECT) {
+            schedule_reconnect_attempt("DISCONNECTED");
+        }
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
         wifi_was_connected = false;
 #endif
         if (!leaving_room && reason != LIVEKIT_FAILURE_REASON_NONE &&
+            media_config.mode != P2_HANDSHAKE_MODE_DIRECT &&
             p2_transport.active == P2_TRANSPORT_DIRECT_LIVEKIT) {
             p2_transport_fallback(&p2_transport, P2_TRANSPORT_REASON_CONNECT_FAILED);
             log_p2_transport("disconnect_failed");
@@ -529,6 +595,17 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
         livekit_rpc_return_error("Missing payload");
         return;
     }
+    if (reconnect_pending ||
+        p2_transport.call_state == P2_CALL_STATE_RECONNECTING ||
+        livekit_room_get_state(room_handle) != LIVEKIT_CONNECTION_STATE_CONNECTED) {
+        ESP_LOGW(TAG,
+                 "[P2][OBSERVABILITY] agent_ready ignored reason=ROOM_NOT_CONNECTED "
+                 "state=%s reconnect_pending=%d",
+                 p2_call_state_name(p2_transport.call_state),
+                 reconnect_pending ? 1 : 0);
+        livekit_rpc_return_error("ROOM_NOT_CONNECTED");
+        return;
+    }
     cJSON *root = cJSON_Parse(payload);
     if (root == NULL) {
         livekit_rpc_return_error("Invalid JSON");
@@ -726,6 +803,246 @@ void handle_ready_timeout(void)
     end_current_session(P2_SESSION_END_ERROR, true);
 }
 
+static bool token_refresh_due(uint64_t now_ms)
+{
+    if (token_expires_monotonic_ms == 0) {
+        return true;
+    }
+    uint64_t margin_ms = (uint64_t)CONFIG_LK_P2_TOKEN_REFRESH_MARGIN_SEC * 1000ULL;
+    return now_ms >= token_expires_monotonic_ms ||
+           token_expires_monotonic_ms - now_ms <= margin_ms;
+}
+
+static void update_token_deadline(void)
+{
+    uint32_t remaining = p2_media_config_remaining_sec(&media_config, (uint32_t)time(NULL));
+    if (remaining == 0) {
+        token_expires_monotonic_ms = 0;
+        return;
+    }
+    token_expires_monotonic_ms = monotonic_ms64() + (uint64_t)remaining * 1000ULL;
+}
+
+static void set_token_deadline_from_expires_in(uint32_t expires_in)
+{
+    token_expires_monotonic_ms = expires_in == 0
+                                     ? 0
+                                     : monotonic_ms64() + (uint64_t)expires_in * 1000ULL;
+}
+
+static uint32_t token_remaining_sec(uint64_t now_ms)
+{
+    if (token_expires_monotonic_ms == 0 || token_expires_monotonic_ms <= now_ms) {
+        return 0;
+    }
+    return (uint32_t)((token_expires_monotonic_ms - now_ms) / 1000ULL);
+}
+
+static uint64_t bounded_backoff_ms(uint32_t exponent)
+{
+    uint64_t backoff = (uint64_t)CONFIG_LK_P2_RECONNECT_BACKOFF_MS;
+    while (exponent > 0 && backoff < 30000ULL) {
+        backoff *= 2ULL;
+        exponent--;
+    }
+    return backoff > 30000ULL ? 30000ULL : backoff;
+}
+
+static bool schedule_reconnect_attempt(const char *reason)
+{
+    if (media_config.mode != P2_HANDSHAKE_MODE_DIRECT || room_handle == NULL) {
+        return false;
+    }
+    if (reconnect_pending && reconnect_due_ms != 0) {
+        return false;
+    }
+    if (reconnect_attempts >= (uint32_t)CONFIG_LK_P2_RECONNECT_MAX_ATTEMPTS) {
+        ESP_LOGW(TAG,
+                 "[P2][RECONNECT] retry burst exhausted reason=%s attempts=%u "
+                 "cooldown_ms=%llu room=%s identity=%s trace_id=%s token_remaining_s=%u",
+                 reason != NULL ? reason : "UNKNOWN", (unsigned)reconnect_attempts,
+                 (unsigned long long)P2_RETRY_COOLDOWN_MS,
+                 current_room, media_config.identity, token_trace_id,
+                 (unsigned)token_remaining_sec(monotonic_ms64()));
+        reconnect_attempts = 0;
+        reconnect_due_ms = monotonic_ms64() + P2_RETRY_COOLDOWN_MS;
+        reconnect_pending = true;
+        return true;
+    }
+
+    if (!p2_transport_mark_room_reconnecting(&p2_transport)) {
+        ESP_LOGE(TAG,
+                 "[P2][RECONNECT] state transition rejected reason=%s state=%s room=%s identity=%s",
+                 reason != NULL ? reason : "UNKNOWN",
+                 p2_call_state_name(p2_transport.call_state),
+                 current_room, media_config.identity);
+        return false;
+    }
+    uint64_t backoff = bounded_backoff_ms(reconnect_attempts);
+    reconnect_attempts++;
+    reconnect_due_ms = monotonic_ms64() + backoff;
+    reconnect_pending = true;
+    ESP_LOGW(TAG,
+             "[P2][RECONNECT] scheduled reason=%s attempt=%u/%u backoff_ms=%llu "
+             "reconnect_count=%u room=%s identity=%s trace_id=%s token_remaining_s=%u",
+             reason != NULL ? reason : "UNKNOWN",
+             (unsigned)reconnect_attempts,
+             (unsigned)CONFIG_LK_P2_RECONNECT_MAX_ATTEMPTS,
+             (unsigned long long)backoff, (unsigned)reconnect_attempts,
+             current_room, media_config.identity, token_trace_id,
+             (unsigned)token_remaining_sec(monotonic_ms64()));
+    return true;
+}
+
+static bool renew_media_token(const char *reason)
+{
+    uint64_t monotonic = monotonic_ms64();
+    if (token_request_id[0] == '\0') {
+        snprintf(token_request_id, sizeof(token_request_id), "R-%llu-%u",
+                 (unsigned long long)monotonic, (unsigned)token_renewal_attempts);
+        snprintf(token_trace_id, sizeof(token_trace_id), "trace-renew-%llu",
+                 (unsigned long long)monotonic);
+    }
+
+    p2_media_config_t candidate;
+    if (!p2_handshake_fetch_media_with_request(&candidate, token_request_id, token_trace_id)) {
+        ESP_LOGE(TAG,
+                 "[P2][TOKEN] renew failed reason=%s request_id=%s trace_id=%s room=%s identity=%s",
+                 reason != NULL ? reason : "UNKNOWN", token_request_id, token_trace_id,
+                 current_room, media_config.identity);
+        return false;
+    }
+    uint32_t remaining = candidate.expires_in;
+    if (candidate.mode != P2_HANDSHAKE_MODE_DIRECT ||
+        candidate.schema_version != P2_MEDIA_SCHEMA_VERSION ||
+        strcmp(candidate.device_id, P2_DEVICE_ID) != 0 ||
+        candidate.expires_in == 0 ||
+        candidate.expires_in > P2_MEDIA_CACHE_HARD_LIMIT_SEC ||
+        remaining == 0 ||
+        strcmp(candidate.room, media_config.room) != 0 ||
+        strcmp(candidate.room, current_room) != 0 ||
+        strcmp(candidate.identity, media_config.identity) != 0 ||
+        strcmp(candidate.endpoint, media_config.endpoint) != 0 ||
+        !p2_media_config_token_matches(&candidate)) {
+        ESP_LOGE(TAG,
+                 "[P2][TOKEN] renew rejected reason=ROOM_IDENTITY_MISMATCH request_id=%s "
+                 "trace_id=%s room=%s identity=%s token_remaining_s=%u",
+                 token_request_id, token_trace_id, candidate.room, candidate.identity,
+                 (unsigned)remaining);
+        return false;
+    }
+    media_config = candidate;
+    if (!p2_media_config_cache_save(&media_config)) {
+        ESP_LOGW(TAG, "[P2][TOKEN] renewed token cache save failed request_id=%s trace_id=%s",
+                 token_request_id, token_trace_id);
+    }
+    set_token_deadline_from_expires_in(media_config.expires_in);
+    token_last_renewed_ms = monotonic_ms64();
+    token_renewal_retry_ms = 0;
+    token_renewal_attempts = 0;
+    ESP_LOGI(TAG,
+             "[P2][TOKEN] renew ok reason=%s request_id=%s trace_id=%s room=%s identity=%s "
+             "token_remaining_s=%u",
+             reason != NULL ? reason : "UNKNOWN", token_request_id, token_trace_id,
+             current_room, media_config.identity, (unsigned)remaining);
+    token_request_id[0] = '\0';
+    token_trace_id[0] = '\0';
+    return true;
+}
+
+static void handle_token_renewal(void)
+{
+    if (media_config.mode != P2_HANDSHAKE_MODE_DIRECT || reconnect_pending) {
+        return;
+    }
+    uint64_t now_ms = monotonic_ms64();
+    if (token_last_renewed_ms != 0 &&
+        now_ms < token_last_renewed_ms + P2_TOKEN_RENEWAL_MIN_INTERVAL_MS) {
+        return;
+    }
+    if (!token_refresh_due(now_ms) ||
+        token_renewal_attempts >= (uint32_t)CONFIG_LK_P2_RECONNECT_MAX_ATTEMPTS) {
+        return;
+    }
+    if (token_renewal_retry_ms != 0 && now_ms < token_renewal_retry_ms) {
+        return;
+    }
+    if (renew_media_token("REFRESH_DUE")) {
+        return;
+    }
+
+    token_renewal_attempts++;
+    if (token_renewal_attempts >= (uint32_t)CONFIG_LK_P2_RECONNECT_MAX_ATTEMPTS) {
+        token_renewal_attempts = 0;
+        token_renewal_retry_ms = monotonic_ms64() + P2_RETRY_COOLDOWN_MS;
+        ESP_LOGW(TAG,
+                 "[P2][TOKEN] refresh burst exhausted cooldown_ms=%llu request_id=%s "
+                 "trace_id=%s room=%s identity=%s token_remaining_s=%u",
+                 (unsigned long long)P2_RETRY_COOLDOWN_MS,
+                 token_request_id, token_trace_id, current_room,
+                 media_config.identity,
+                 (unsigned)token_remaining_sec(monotonic_ms64()));
+        return;
+    }
+    uint64_t backoff = bounded_backoff_ms(token_renewal_attempts - 1);
+    token_renewal_retry_ms = monotonic_ms64() + backoff;
+    ESP_LOGW(TAG,
+             "[P2][TOKEN] refresh retry scheduled attempt=%u/%u backoff_ms=%llu "
+             "request_id=%s trace_id=%s room=%s identity=%s",
+             (unsigned)token_renewal_attempts,
+             (unsigned)CONFIG_LK_P2_RECONNECT_MAX_ATTEMPTS,
+             (unsigned long long)backoff, token_request_id, token_trace_id,
+             current_room, media_config.identity);
+}
+
+static void handle_reconnect_retry(void)
+{
+    uint64_t now_ms = monotonic_ms64();
+    if (!reconnect_pending || reconnect_due_ms == 0 ||
+        now_ms < reconnect_due_ms || room_handle == NULL) {
+        return;
+    }
+    reconnect_due_ms = 0;
+    if (media_config.mode != P2_HANDSHAKE_MODE_DIRECT) {
+        reconnect_pending = false;
+        return;
+    }
+
+    bool renewed = true;
+    if (token_refresh_due(now_ms)) {
+        renewed = renew_media_token("RECONNECT");
+    }
+    bool token_expired = token_expires_monotonic_ms == 0 ||
+                         now_ms >= token_expires_monotonic_ms;
+    if (!renewed && token_expired) {
+        schedule_reconnect_attempt("TOKEN_RENEW_FAILED");
+        return;
+    }
+
+    if (!p2_transport_mark_room_connecting(&p2_transport)) {
+        ESP_LOGE(TAG,
+                 "[P2][RECONNECT] state transition rejected state=%s room=%s identity=%s",
+                 p2_call_state_name(p2_transport.call_state),
+                 current_room, media_config.identity);
+        schedule_reconnect_attempt("STATE_REJECTED");
+        return;
+    }
+    ESP_LOGW(TAG,
+             "[P2][RECONNECT] reconnecting attempt=%u/%u reconnect_count=%u room=%s identity=%s",
+             (unsigned)reconnect_attempts,
+             (unsigned)CONFIG_LK_P2_RECONNECT_MAX_ATTEMPTS,
+             (unsigned)reconnect_attempts, current_room, media_config.identity);
+    livekit_err_t err = livekit_room_connect(room_handle, media_config.endpoint, media_config.token);
+    if (err != LIVEKIT_ERR_NONE) {
+        ESP_LOGE(TAG,
+                 "[P2][RECONNECT] connect failed attempt=%u/%u reconnect_count=%u room=%s identity=%s",
+                 (unsigned)reconnect_attempts,
+                 (unsigned)CONFIG_LK_P2_RECONNECT_MAX_ATTEMPTS,
+                 (unsigned)reconnect_attempts, current_room, media_config.identity);
+        schedule_reconnect_attempt("CONNECT_RETRY");
+    }
+}
+
 #if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
 void handle_agent_join_timeout(void)
 {
@@ -904,6 +1221,8 @@ void p2_monitor_task(void *arg)
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         handle_ready_timeout();
+        handle_token_renewal();
+        handle_reconnect_retry();
 #ifdef CONFIG_LK_P2_DIRECT_DISPATCH
         handle_agent_join_timeout();
         p2_wake_dedupe_cleanup(&wake_dedupe, (uint32_t)esp_log_timestamp());
@@ -1082,6 +1401,7 @@ void join_room(void)
 
     uint32_t now_sec = (uint32_t)time(NULL);
     bool media_ready = false;
+    bool media_from_fresh_source = false;
     if (p2_media_config_cache_load(&media_config)) {
         p2_media_config_status_t cached = p2_media_config_validate(&media_config, P2_DEVICE_ID, now_sec);
         bool token_matches = p2_media_config_token_matches(&media_config);
@@ -1098,11 +1418,17 @@ void join_room(void)
     if (!media_ready && p2_handshake_fetch_media(&media_config)) {
         ESP_LOGI(TAG, "[P2] media config source=handshake room=%s identity=%s",
                  media_config.room, media_config.identity);
+        if (!p2_media_config_cache_save(&media_config)) {
+            ESP_LOGW(TAG, "[P2] media config cache save failed room=%s identity=%s",
+                     media_config.room, media_config.identity);
+        }
+        media_from_fresh_source = true;
         media_ready = true;
     }
     if (!media_ready && p2_media_config_use_static(&media_config)) {
         ESP_LOGW(TAG, "[P2] media config source=static-poc-bypass room=%s identity=%s",
                  media_config.room, media_config.identity);
+        media_from_fresh_source = true;
         media_ready = true;
     }
     if (!media_ready) {
@@ -1112,6 +1438,24 @@ void join_room(void)
         return;
     }
     strlcpy(current_room, media_config.room, sizeof(current_room));
+    reconnect_pending = false;
+    reconnect_attempts = 0;
+    reconnect_due_ms = 0;
+    token_renewal_attempts = 0;
+    token_renewal_retry_ms = 0;
+    token_last_renewed_ms = 0;
+    if (media_from_fresh_source) {
+        set_token_deadline_from_expires_in(media_config.expires_in);
+    } else {
+        update_token_deadline();
+    }
+    uint32_t remaining = token_remaining_sec(monotonic_ms64());
+    ESP_LOGI(TAG,
+             "[P2][TOKEN] boot source=%s request_id=%s trace_id=%s room=%s identity=%s "
+             "token_remaining_s=%u reconnect_count=%u",
+             p2_handshake_mode_name(media_config.mode), media_config.last_request_id,
+             media_config.trace_id, current_room, media_config.identity,
+             (unsigned)remaining, (unsigned)reconnect_attempts);
 
 #ifdef CONFIG_LK_P2_USE_DIRECT_LIVEKIT
     p2_transport_state_init(&p2_transport, P2_TRANSPORT_DIRECT_LIVEKIT, "trace-boot");

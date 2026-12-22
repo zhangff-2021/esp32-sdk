@@ -82,6 +82,31 @@ menu "LiveKit Example"
             successful CreateDispatch, end the session through the unified
             endSession path.
 
+    config LK_P2_TOKEN_REFRESH_MARGIN_SEC
+        int "Refresh direct media token this many seconds before expiry"
+        default 3600
+        depends on LK_P2_USE_DIRECT_LIVEKIT
+        range 300 21600
+        help
+            Refresh the handshake-issued media token before it expires while
+            the device remains joined to the same room.
+
+    config LK_P2_RECONNECT_MAX_ATTEMPTS
+        int "Maximum same-room reconnect attempts"
+        default 5
+        depends on LK_P2_USE_DIRECT_LIVEKIT
+        range 1 20
+        help
+            Bound signaling reconnects after disconnect or token failure.
+
+    config LK_P2_RECONNECT_BACKOFF_MS
+        int "Base backoff for same-room reconnect attempts"
+        default 2000
+        depends on LK_P2_USE_DIRECT_LIVEKIT
+        range 500 30000
+        help
+            Backoff doubles per attempt and is capped to avoid reconnect storms.
+
     config LK_P2_WAKE_DEDUPE_WINDOW_MS
         int "Wake dedupe window in milliseconds"
         default 60000

@@ -8,17 +8,17 @@
 #include "p2_direct_dispatch_metrics.h"
 #include "p2_dispatch_credential.h"
 
-#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
+#ifndef CONFIG_LK_P2_DIRECT_DISPATCH
+#define CONFIG_LK_P2_DIRECT_DISPATCH 0
+#endif
+
+#if CONFIG_LK_P2_DIRECT_DISPATCH
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#endif
-
-#ifndef CONFIG_LK_P2_DIRECT_DISPATCH
-#define CONFIG_LK_P2_DIRECT_DISPATCH 0
 #endif
 
 #if defined(CONFIG_LK_P2_DISPATCH_CREDENTIAL_TOKEN)
@@ -47,9 +47,9 @@
 #define CONFIG_LK_P2_DIRECT_DISPATCH_MAX_ATTEMPTS 2U
 #endif
 
+#if CONFIG_LK_P2_DIRECT_DISPATCH
 static const char *TAG = "p2_direct_dispatch";
 
-#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
 typedef struct {
     char *buffer;
     size_t capacity;
@@ -58,7 +58,7 @@ typedef struct {
 } dispatch_response_t;
 #endif
 
-#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
+#if CONFIG_LK_P2_DIRECT_DISPATCH
 static esp_err_t dispatch_http_event_handler(esp_http_client_event_t *event)
 {
     if (event == NULL || event->event_id != HTTP_EVENT_ON_DATA ||
@@ -173,7 +173,7 @@ const char *p2_direct_dispatch_result_name(p2_direct_dispatch_result_t result)
     }
 }
 
-#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
+#if CONFIG_LK_P2_DIRECT_DISPATCH
 bool p2_direct_dispatch_create(const char *endpoint,
                                const char *room,
                                const char *device_id,

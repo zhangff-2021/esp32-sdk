@@ -253,6 +253,17 @@ bool p2_transport_mark_room_disconnected(p2_transport_state_t *state)
     return true;
 }
 
+bool p2_transport_mark_room_reconnecting(p2_transport_state_t *state)
+{
+    if (!begin_transition(state)) {
+        return false;
+    }
+    state->room_kept = false;
+    state->capturer = P2_CAPTURER_SILENT;
+    state->call_state = P2_CALL_STATE_RECONNECTING;
+    return true;
+}
+
 bool p2_transport_apply_ready_timeout(p2_transport_state_t *state)
 {
     if (!begin_transition(state) || state->call_state != P2_CALL_STATE_WAIT_READY) {

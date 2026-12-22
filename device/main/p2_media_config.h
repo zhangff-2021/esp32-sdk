@@ -51,6 +51,8 @@ typedef struct {
     uint32_t expires_in;
     uint32_t acquired_at_sec;
     uint32_t schema_version;
+    char trace_id[64];
+    char last_request_id[64];
     p2_mqtt_configuration_t mqtt;
     p2_handshake_mode_t mode;
 } p2_media_config_t;
