@@ -16,6 +16,35 @@ menu "LiveKit Example"
             returned by handshake. Keep disabled by default; gateway remains the
             production path.
 
+    config LK_P2_DIRECT_DISPATCH
+        bool "Use restricted device-direct LiveKit CreateDispatch (P2 PoC)"
+        default n
+        depends on LK_P2_USE_DIRECT_LIVEKIT
+        help
+            Allow the device to call LiveKit CreateDispatch directly after WakeNet.
+            This is production-relevant only when a restricted dispatch credential
+            is configured. Never reuse the administrator LiveKit API Secret.
+
+    config LK_P2_DISPATCH_CREDENTIAL_TOKEN
+        string "Restricted CreateDispatch credential token"
+        default ""
+        depends on LK_P2_DIRECT_DISPATCH
+        help
+            Restricted credential for CreateDispatch. It must be scoped to the
+            allowed room and agent only. Rotating this value revokes the old
+            credential on the next device update/restart. Do not paste the value
+            into logs or commit it to source control.
+
+    config LK_P2_DISPATCH_ALLOWED_ROOM
+        string "Allowed room for device-direct CreateDispatch"
+        default "room-a"
+        depends on LK_P2_DIRECT_DISPATCH
+
+    config LK_P2_DISPATCH_ALLOWED_AGENT
+        string "Allowed agent for device-direct CreateDispatch"
+        default "frontdesk"
+        depends on LK_P2_DIRECT_DISPATCH
+
     config LK_EXAMPLE_CODEC_BOARD_TYPE
         string "Codec board type"
         default "DUMMY_CODEC_BOARD"
