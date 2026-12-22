@@ -236,6 +236,8 @@ bool p2_transport_apply_hangup(p2_transport_state_t *state)
     state->ready_caller_bound = false;
     state->capturer = P2_CAPTURER_SILENT;
     state->call_state = P2_CALL_STATE_IDLE;
+    state->room[0] = '\0';
+    state->trace_id[0] = '\0';
     state->session.session_id[0] = '\0';
     state->session.wake_id[0] = '\0';
     state->session.dispatch_id[0] = '\0';

@@ -10,6 +10,7 @@ EXAMPLE = (MAIN / "example.c").read_text(encoding="utf-8")
 METRICS_HEADER = (MAIN / "p2_direct_dispatch_metrics.h").read_text(encoding="utf-8")
 METRICS_SOURCE = (MAIN / "p2_direct_dispatch_metrics.c").read_text(encoding="utf-8")
 DEDUP_HEADER = (MAIN / "p2_wake_dedupe.h").read_text(encoding="utf-8")
+DIRECT_DISPATCH_HEADER = (MAIN / "p2_direct_dispatch.h").read_text(encoding="utf-8")
 
 
 def function_body(signature, occurrence=0):
@@ -41,13 +42,26 @@ class P2SessionEndTest(unittest.TestCase):
     def test_all_end_paths_use_unified_entry(self):
         for signature, reason in (
             ("void leave_room(void)", "P2_SESSION_END_USER_HANGUP"),
-            ("static void on_mqtt_session_end", "P2_SESSION_END_AGENT_ENDED"),
         ):
             body = function_body(signature, occurrence=1 if signature == "static void on_mqtt_session_end" else 0)
             self.assertIn("end_current_session(", body)
             self.assertIn(reason, body)
         disconnected = function_body("static void on_state_changed")
         self.assertIn("end_current_session(P2_SESSION_END_DISCONNECTED", disconnected)
+
+    def test_mqtt_session_end_is_audit_only(self):
+        body = function_body("static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)", occurrence=1)
+        self.assertIn("audit only", body)
+        self.assertNotIn("end_current_session", body)
+
+    def test_session_end_terminates_dispatch_before_local_cleanup(self):
+        body = function_body("static bool end_current_session(", occurrence=1)
+        self.assertIn("p2_direct_dispatch_delete(", body)
+        self.assertLess(body.index("p2_direct_dispatch_delete("), body.index("p1_media_set_silent()"))
+        self.assertIn("dispatch_delete_result", body)
+
+    def test_delete_dispatch_api_is_declared(self):
+        self.assertIn("bool p2_direct_dispatch_delete(", DIRECT_DISPATCH_HEADER)
 
     def test_direct_dispatch_failures_use_unified_error_cleanup(self):
         body = function_body("void handle_wake_detected(")

@@ -44,9 +44,8 @@ class P2ReadyLifecycleTest(unittest.TestCase):
             EXAMPLE,
             "static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)\n{",
         )
-        self.assertIn("end_current_session", body)
-        self.assertIn("P2_SESSION_END_AGENT_ENDED", body)
-        self.assertIn("end_current_session(P2_SESSION_END_AGENT_ENDED, false)", body)
+        self.assertIn("audit only", body)
+        self.assertNotIn("end_current_session", body)
         self.assertIn("room_kept=%d", EXAMPLE)
         hangup_body = self.function_body(TRANSPORT_SOURCE, "bool p2_transport_apply_hangup(p2_transport_state_t *state)\n{")
         self.assertNotIn("room_kept = false", hangup_body)

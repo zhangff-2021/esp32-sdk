@@ -27,6 +27,8 @@ class P2DirectDispatchLoopTest(unittest.TestCase):
         self.assertIn("P2_DISPATCH_CREDENTIAL_KIND_RESTRICTED", source)
         self.assertIn("CONFIG_LK_P2_DIRECT_DISPATCH", source)
         self.assertIn("AgentDispatchService/CreateDispatch", source)
+        self.assertIn("AgentDispatchService/DeleteDispatch", source)
+        self.assertIn("p2_direct_dispatch_delete", source)
         self.assertIn("Bearer", source)
 
     def test_direct_dispatch_default_build_is_safe(self):

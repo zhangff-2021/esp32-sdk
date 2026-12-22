@@ -474,8 +474,8 @@ static void on_mqtt_session_ready(const char *payload, size_t length, void *ctx)
 static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)
 {
     (void)ctx;
-    ESP_LOGI(TAG, "[P2][MQTT] session end received; closing session locally");
-    end_current_session(P2_SESSION_END_AGENT_ENDED, false);
+    ESP_LOGI(TAG, "[P2][MQTT] session end payload=%zu audit only; direct dispatch owns cleanup", length);
+    (void)payload;
 }
 
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
@@ -906,6 +906,7 @@ static bool end_current_session(p2_session_end_reason_t reason, bool publish_han
     char dispatch_id[128];
     char job_id[128];
     char trace_id[128];
+    const char *dispatch_delete_result = "SKIPPED";
     strlcpy(wake_id, p2_transport.session.wake_id, sizeof(wake_id));
     if (wake_id[0] == '\0') {
         strlcpy(wake_id, current_wake_id, sizeof(wake_id));
@@ -913,6 +914,20 @@ static bool end_current_session(p2_session_end_reason_t reason, bool publish_han
     strlcpy(dispatch_id, p2_transport.session.dispatch_id, sizeof(dispatch_id));
     strlcpy(job_id, p2_transport.session.job_id, sizeof(job_id));
     strlcpy(trace_id, p2_transport.session.trace_id, sizeof(trace_id));
+#ifdef CONFIG_LK_P2_DIRECT_DISPATCH
+    if (publish_hangup && dispatch_id[0] != '\0') {
+        p2_direct_dispatch_response_t delete_response;
+        bool dispatch_deleted = p2_direct_dispatch_delete(media_config.endpoint, current_room,
+                                                          dispatch_id, wake_id, trace_id,
+                                                          &delete_response);
+        dispatch_delete_result = dispatch_deleted
+                                     ? "ENDED"
+                                     : p2_direct_dispatch_result_name(delete_response.result);
+        if (dispatch_deleted) {
+            result = P2_SESSION_END_ENDED;
+        }
+    }
+#endif
 #ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
     if (publish_hangup && p2_transport.session.session_id[0] != '\0') {
         char reason[32];
@@ -937,9 +952,10 @@ static bool end_current_session(p2_session_end_reason_t reason, bool publish_han
                                        p2_capturer_state_name(p2_transport.capturer));
     ESP_LOGI(TAG,
              "[P2] session ended reason=%s result=%s room_kept=%d capturer=%s "
-             "wake_id=%s dispatch_id=%s job_id=%s trace_id=%s",
+             "dispatch_delete_result=%s wake_id=%s dispatch_id=%s job_id=%s trace_id=%s",
              stage, p2_session_end_result_name(result), p2_transport.room_kept ? 1 : 0,
              p2_capturer_state_name(p2_transport.capturer),
+             dispatch_delete_result,
              wake_id, dispatch_id, job_id, trace_id);
     log_p2_transport(stage);
     logMemoryAndStacks(stage);

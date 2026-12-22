@@ -36,6 +36,7 @@
 #endif
 
 #define P2_DIRECT_DISPATCH_PATH "/twirp/livekit.AgentDispatchService/CreateDispatch"
+#define P2_DIRECT_DISPATCH_DELETE_PATH "/twirp/livekit.AgentDispatchService/DeleteDispatch"
 #define P2_DIRECT_DISPATCH_TIMEOUT_MS 8000U
 #define P2_DIRECT_DISPATCH_RESPONSE_MAX 8192U
 
@@ -98,6 +99,55 @@ static bool parse_dispatch_response(const char *body, size_t length,
                          sizeof(response->agent_identity));
     cJSON_Delete(root);
     return ok;
+}
+
+static bool dispatch_delete_request(const char *endpoint,
+                                    const char *room,
+                                    const char *dispatch_id,
+                                    const char *trace_id)
+{
+    if (endpoint == NULL || endpoint[0] == '\0' || room == NULL || room[0] == '\0' ||
+        dispatch_id == NULL || dispatch_id[0] == '\0') {
+        return false;
+    }
+    cJSON *request = cJSON_CreateObject();
+    if (request == NULL) {
+        return false;
+    }
+    cJSON_AddStringToObject(request, "dispatch_id", dispatch_id);
+    cJSON_AddStringToObject(request, "room", room);
+    char *post_field = cJSON_PrintUnformatted(request);
+    cJSON_Delete(request);
+    if (post_field == NULL) {
+        return false;
+    }
+
+    char url[512];
+    snprintf(url, sizeof(url), "%s%s", endpoint, P2_DIRECT_DISPATCH_DELETE_PATH);
+    char authorization[1024];
+    snprintf(authorization, sizeof(authorization), "Bearer %s", P2_DISPATCH_CREDENTIAL_TOKEN);
+    esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = P2_DIRECT_DISPATCH_TIMEOUT_MS,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == NULL) {
+        free(post_field);
+        return false;
+    }
+    esp_http_client_set_header(client, "authorization", authorization);
+    esp_http_client_set_header(client, "content-type", "application/json");
+    esp_http_client_set_header(client, "accept", "application/json");
+    esp_http_client_set_post_field(client, post_field, (int)strlen(post_field));
+
+    esp_err_t err = esp_http_client_perform(client);
+    int status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    free(post_field);
+    (void)trace_id;
+    return err == ESP_OK && status >= 200 && status < 300;
 }
 #endif
 
@@ -238,6 +288,41 @@ bool p2_direct_dispatch_create(const char *endpoint,
                                  response->elapsed_ms);
     return response->result == P2_DIRECT_DISPATCH_RESULT_SUCCESS;
 }
+
+bool p2_direct_dispatch_delete(const char *endpoint,
+                               const char *room,
+                               const char *dispatch_id,
+                               const char *wake_id,
+                               const char *trace_id,
+                               p2_direct_dispatch_response_t *response)
+{
+    uint32_t started_ms = monotonic_ms();
+    if (response != NULL) {
+        memset(response, 0, sizeof(*response));
+        response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
+    }
+    if (room == NULL || !p2_dispatch_credential_allows(
+                            P2_DISPATCH_CREDENTIAL_KIND_RESTRICTED, room,
+                            CONFIG_LK_P2_DISPATCH_ALLOWED_AGENT)) {
+        if (response != NULL) {
+            response->result = P2_DIRECT_DISPATCH_RESULT_REJECTED;
+        }
+        return false;
+    }
+    bool ok = dispatch_delete_request(endpoint, room, dispatch_id, trace_id);
+    if (response != NULL) {
+        response->result = ok ? P2_DIRECT_DISPATCH_RESULT_SUCCESS
+                              : P2_DIRECT_DISPATCH_RESULT_FAILED;
+        response->elapsed_ms = (unsigned long)(monotonic_ms() - started_ms);
+        strlcpy(response->dispatch_id, dispatch_id == NULL ? "" : dispatch_id,
+                sizeof(response->dispatch_id));
+    }
+    p2_dispatch_credential_log_summary("delete", dispatch_id, trace_id,
+                                       ok ? "SUCCESS" : "DELETE_DISPATCH_FAILED",
+                                       response == NULL ? 0 : response->elapsed_ms);
+    (void)wake_id;
+    return ok;
+}
 #else
 bool p2_direct_dispatch_create(const char *endpoint,
                                const char *room,
@@ -253,6 +338,25 @@ bool p2_direct_dispatch_create(const char *endpoint,
     (void)device_id;
     (void)identity;
     (void)agent;
+    (void)wake_id;
+    (void)trace_id;
+    if (response != NULL) {
+        memset(response, 0, sizeof(*response));
+        response->result = P2_DIRECT_DISPATCH_RESULT_REJECTED;
+    }
+    return false;
+}
+
+bool p2_direct_dispatch_delete(const char *endpoint,
+                               const char *room,
+                               const char *dispatch_id,
+                               const char *wake_id,
+                               const char *trace_id,
+                               p2_direct_dispatch_response_t *response)
+{
+    (void)endpoint;
+    (void)room;
+    (void)dispatch_id;
     (void)wake_id;
     (void)trace_id;
     if (response != NULL) {

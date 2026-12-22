@@ -31,6 +31,13 @@ bool p2_direct_dispatch_create(const char *endpoint,
                                const char *trace_id,
                                p2_direct_dispatch_response_t *response);
 
+bool p2_direct_dispatch_delete(const char *endpoint,
+                               const char *room,
+                               const char *dispatch_id,
+                               const char *wake_id,
+                               const char *trace_id,
+                               p2_direct_dispatch_response_t *response);
+
 const char *p2_direct_dispatch_result_name(p2_direct_dispatch_result_t result);
 
 #ifdef __cplusplus
