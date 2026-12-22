@@ -77,6 +77,9 @@ class P2WakeDedupeTest(unittest.TestCase):
         source = self.header + self.source
         for field in ("device_id", "wake_id", "room"):
             self.assertIn(field, source)
+        self.assertIn("#define P2_WAKE_DEDUPE_MAX_ENTRIES", self.header)
+        self.assertIn("entries[CONFIG_LK_P2_WAKE_DEDUPE_MAX_ENTRIES]", self.header)
+        self.assertNotIn("entries[8]", self.header)
         self.assertIn("strcmp(entry->device_id, device_id)", self.source)
         self.assertIn("strcmp(entry->wake_id, wake_id)", self.source)
         self.assertIn("strcmp(entry->room, room)", self.source)
@@ -106,6 +109,10 @@ class P2WakeDedupeTest(unittest.TestCase):
         self.assertNotIn("p1_media_set_live()", duplicate_branch)
         self.assertNotIn("p2_transport_apply_hangup", duplicate_branch)
         self.assertIn("p2_wake_dedupe_complete", wake_entry)
+        self.assertIn("dedupe_wake_seq", wake_entry)
+        self.assertIn('snprintf(current_wake_id, sizeof(current_wake_id), "W-%lu-%u"', wake_entry)
+        self.assertIn("RATE_LIMITED", wake_entry)
+        self.assertIn("STATE_NOT_IDLE", wake_entry)
 
     def test_monitor_cleans_expired_entries(self):
         monitor = EXAMPLE.split("void p2_monitor_task(", 1)[1]
@@ -114,6 +121,7 @@ class P2WakeDedupeTest(unittest.TestCase):
     def test_logs_include_dedupe_fields(self):
         source = METRICS_HEADER + METRICS_SOURCE
         self.assertIn("p2_direct_dispatch_log_dedupe", source)
+        self.assertIn("#include <stdint.h>", METRICS_HEADER)
         for field in ("dispatch_result", "duplicate_wake", "dedupe_hit", "overflow"):
             self.assertIn(field, source)
 

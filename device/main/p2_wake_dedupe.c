@@ -7,12 +7,7 @@
 #define CONFIG_LK_P2_WAKE_DEDUPE_WINDOW_MS 60000
 #endif
 
-#ifndef CONFIG_LK_P2_WAKE_DEDUPE_MAX_ENTRIES
-#define CONFIG_LK_P2_WAKE_DEDUPE_MAX_ENTRIES 8
-#endif
-
 #define P2_WAKE_DEDUPE_WINDOW_MS ((uint32_t)CONFIG_LK_P2_WAKE_DEDUPE_WINDOW_MS)
-#define P2_WAKE_DEDUPE_MAX_ENTRIES ((size_t)CONFIG_LK_P2_WAKE_DEDUPE_MAX_ENTRIES)
 
 static void copy_field(char *destination, size_t destination_size, const char *value)
 {

@@ -106,6 +106,9 @@ static p2_transport_state_t p2_transport;
 static uint32_t ready_deadline_ms;
 static bool direct_dispatch_active;
 static p2_wake_dedupe_t wake_dedupe;
+#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
+static uint32_t dedupe_wake_seq;
+#endif
 
 static void log_p2_transport(const char *stage);
 static void clear_session_locals(void);
@@ -646,35 +649,16 @@ void handle_ready_timeout(void)
 void handle_wake_detected(int wake_word_index, int wakenet_model_index)
 {
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
-    static uint32_t last_wake_ms;
-    if (now_ms < last_wake_ms + 1000U) {
-        return;
-    }
-    last_wake_ms = now_ms;
-    if (accepted_ready || wake_armed || direct_dispatch_active || !p2_transport.room_kept ||
-        p2_transport.call_state != P2_CALL_STATE_IDLE) {
-        ESP_LOGW(TAG, "[P2] wake ignored state=%s accepted_ready=%d",
-                 p2_call_state_name(p2_transport.call_state), accepted_ready ? 1 : 0);
-        return;
-    }
     snprintf(current_wake_id, sizeof(current_wake_id), "W-%lu", (unsigned long)now_ms);
     snprintf(p2_transport.session.trace_id, sizeof(p2_transport.session.trace_id), "trace-%lu",
              (unsigned long)now_ms);
     current_wake_ts_ms = now_ms;
-#ifdef CONFIG_LK_POC_SIMULATED_WAKE
-    simulated_wake_ms = monotonic_ms();
-    session_grant_ms = 0;
-    agent_ready_ms = 0;
-    live_transition_ms = 0;
-#endif
-    if (!p2_transport_begin_wake(&p2_transport, current_wake_id,
-                                 p2_transport.session.trace_id)) {
-        current_wake_id[0] = '\0';
-        return;
-    }
 #if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
     char duplicate_dispatch_id[128] = "";
     char duplicate_job_id[128] = "";
+    dedupe_wake_seq++;
+    snprintf(current_wake_id, sizeof(current_wake_id), "W-%lu-%u",
+             (unsigned long)now_ms, (unsigned)dedupe_wake_seq);
     p2_wake_dedupe_result_t dedupe_result = p2_wake_dedupe_begin(
         &wake_dedupe, P2_DEVICE_ID, current_wake_id, current_room, now_ms,
         duplicate_dispatch_id, sizeof(duplicate_dispatch_id),
@@ -695,6 +679,37 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
         current_wake_id[0] = '\0';
         return;
     }
+#endif
+    static uint32_t last_wake_ms;
+    if (now_ms < last_wake_ms + 1000U) {
+        ESP_LOGW(TAG, "[P2] wake ignored reason=RATE_LIMITED wake_id=%s trace_id=%s",
+                 current_wake_id, p2_transport.session.trace_id);
+        current_wake_id[0] = '\0';
+        return;
+    }
+    last_wake_ms = now_ms;
+    if (accepted_ready || wake_armed || direct_dispatch_active || !p2_transport.room_kept ||
+        p2_transport.call_state != P2_CALL_STATE_IDLE) {
+        ESP_LOGW(TAG,
+                 "[P2] wake ignored reason=STATE_NOT_IDLE state=%s accepted_ready=%d "
+                 "wake_id=%s trace_id=%s",
+                 p2_call_state_name(p2_transport.call_state), accepted_ready ? 1 : 0,
+                 current_wake_id, p2_transport.session.trace_id);
+        current_wake_id[0] = '\0';
+        return;
+    }
+#ifdef CONFIG_LK_POC_SIMULATED_WAKE
+    simulated_wake_ms = monotonic_ms();
+    session_grant_ms = 0;
+    agent_ready_ms = 0;
+    live_transition_ms = 0;
+#endif
+    if (!p2_transport_begin_wake(&p2_transport, current_wake_id,
+                                 p2_transport.session.trace_id)) {
+        current_wake_id[0] = '\0';
+        return;
+    }
+#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
     direct_dispatch_active = true;
     p2_direct_dispatch_response_t dispatch_response;
     bool dispatched = p2_direct_dispatch_create(media_config.endpoint, current_room,

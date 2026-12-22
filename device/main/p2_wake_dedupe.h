@@ -8,6 +8,12 @@
 extern "C" {
 #endif
 
+#ifndef CONFIG_LK_P2_WAKE_DEDUPE_MAX_ENTRIES
+#define CONFIG_LK_P2_WAKE_DEDUPE_MAX_ENTRIES 8
+#endif
+
+#define P2_WAKE_DEDUPE_MAX_ENTRIES ((size_t)CONFIG_LK_P2_WAKE_DEDUPE_MAX_ENTRIES)
+
 typedef enum {
     P2_WAKE_DEDUPE_RESULT_NEW = 0,
     P2_WAKE_DEDUPE_RESULT_DUPLICATE,
@@ -23,7 +29,7 @@ typedef struct {
 } p2_wake_dedupe_entry_t;
 
 typedef struct {
-    p2_wake_dedupe_entry_t entries[8];
+    p2_wake_dedupe_entry_t entries[CONFIG_LK_P2_WAKE_DEDUPE_MAX_ENTRIES];
     size_t count;
     uint32_t duplicate_wake;
     uint32_t dedupe_hit;
