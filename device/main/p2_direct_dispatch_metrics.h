@@ -30,6 +30,17 @@ void p2_direct_dispatch_log_stage(p2_direct_dispatch_stage_t stage,
                                  const char *failure_reason,
                                  unsigned long elapsed_ms);
 
+void p2_direct_dispatch_log_dedupe(const char *trace_id,
+                                   const char *wake_id,
+                                   const char *device_id,
+                                   const char *room,
+                                   const char *dispatch_id,
+                                   const char *job_id,
+                                   const char *dispatch_result,
+                                   uint32_t duplicate_wake,
+                                   uint32_t dedupe_hit,
+                                   uint32_t overflow);
+
 #ifdef __cplusplus
 }
 #endif

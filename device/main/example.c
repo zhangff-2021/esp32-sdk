@@ -19,6 +19,7 @@
 #include "p2_direct_dispatch.h"
 #include "p2_direct_dispatch_metrics.h"
 #include "p2_dispatch_credential.h"
+#include "p2_wake_dedupe.h"
 #include "p2_media_config.h"
 #include "p2_handshake.h"
 #include "p2_session_grant.h"
@@ -104,6 +105,7 @@ static char accepted_agent_monotonic[64];
 static p2_transport_state_t p2_transport;
 static uint32_t ready_deadline_ms;
 static bool direct_dispatch_active;
+static p2_wake_dedupe_t wake_dedupe;
 
 static void log_p2_transport(const char *stage);
 static void clear_session_locals(void);
@@ -671,6 +673,28 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
         return;
     }
 #if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
+    char duplicate_dispatch_id[128] = "";
+    char duplicate_job_id[128] = "";
+    p2_wake_dedupe_result_t dedupe_result = p2_wake_dedupe_begin(
+        &wake_dedupe, P2_DEVICE_ID, current_wake_id, current_room, now_ms,
+        duplicate_dispatch_id, sizeof(duplicate_dispatch_id),
+        duplicate_job_id, sizeof(duplicate_job_id));
+    if (dedupe_result == P2_WAKE_DEDUPE_RESULT_DUPLICATE) {
+        p2_direct_dispatch_log_dedupe(p2_transport.session.trace_id, current_wake_id,
+                                      P2_DEVICE_ID, current_room,
+                                      duplicate_dispatch_id, duplicate_job_id,
+                                      "DUPLICATE_WAKE", wake_dedupe.duplicate_wake,
+                                      wake_dedupe.dedupe_hit, wake_dedupe.overflow);
+        ESP_LOGW(TAG,
+                 "[P2] duplicate wake ignored wake_id=%s trace_id=%s reason=DUPLICATE_WAKE "
+                 "dispatch_id=%s job_id=%s state=%s capturer=%s",
+                 current_wake_id, p2_transport.session.trace_id,
+                 duplicate_dispatch_id, duplicate_job_id,
+                 p2_call_state_name(p2_transport.call_state),
+                 p2_capturer_state_name(p2_transport.capturer));
+        current_wake_id[0] = '\0';
+        return;
+    }
     direct_dispatch_active = true;
     p2_direct_dispatch_response_t dispatch_response;
     bool dispatched = p2_direct_dispatch_create(media_config.endpoint, current_room,
@@ -687,6 +711,8 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
         current_wake_id[0] = '\0';
         return;
     }
+    p2_wake_dedupe_complete(&wake_dedupe, P2_DEVICE_ID, current_wake_id, current_room,
+                            dispatch_response.dispatch_id, dispatch_response.job_id);
     if (!p2_transport_apply_direct_dispatch(&p2_transport, current_wake_id, current_room,
                                             media_config.identity, dispatch_response.dispatch_id,
                                             dispatch_response.job_id,
@@ -712,6 +738,11 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
              wake_word_index, wakenet_model_index, current_wake_id,
              current_wake_ts_ms, p2_transport.session.trace_id,
              dispatch_response.dispatch_id);
+    p2_direct_dispatch_log_dedupe(p2_transport.session.trace_id, current_wake_id,
+                                  P2_DEVICE_ID, current_room,
+                                  dispatch_response.dispatch_id, dispatch_response.job_id,
+                                  "NEW_WAKE", wake_dedupe.duplicate_wake,
+                                  wake_dedupe.dedupe_hit, wake_dedupe.overflow);
 #else
     wake_armed = true;
 #ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
@@ -739,6 +770,9 @@ void p2_monitor_task(void *arg)
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         handle_ready_timeout();
+#ifdef CONFIG_LK_P2_DIRECT_DISPATCH
+        p2_wake_dedupe_cleanup(&wake_dedupe, (uint32_t)esp_log_timestamp());
+#endif
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
         wifi_ap_record_t ap_record;
         bool wifi_connected = esp_wifi_sta_get_ap_info(&ap_record) == ESP_OK;

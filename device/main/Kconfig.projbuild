@@ -55,6 +55,22 @@ menu "LiveKit Example"
         default "frontdesk"
         depends on LK_P2_DIRECT_DISPATCH
 
+    config LK_P2_WAKE_DEDUPE_WINDOW_MS
+        int "Wake dedupe window in milliseconds"
+        default 60000
+        depends on LK_P2_DIRECT_DISPATCH
+        range 1000 600000
+        help
+            Keep the device_id + wake_id + room idempotency key for this long.
+
+    config LK_P2_WAKE_DEDUPE_MAX_ENTRIES
+        int "Maximum wake dedupe entries"
+        default 8
+        depends on LK_P2_DIRECT_DISPATCH
+        range 2 64
+        help
+            Oldest entry is evicted when the table is full; evictions are counted.
+
     config LK_EXAMPLE_CODEC_BOARD_TYPE
         string "Codec board type"
         default "DUMMY_CODEC_BOARD"

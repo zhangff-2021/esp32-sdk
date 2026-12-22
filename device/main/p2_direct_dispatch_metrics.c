@@ -1,6 +1,7 @@
 #include "p2_direct_dispatch_metrics.h"
 
 #include <stdio.h>
+#include <stdint.h>
 
 static const char *const kStageNames[P2_DIRECT_DISPATCH_STAGE_COUNT] = {
     "WAKE_TO_CREATE_DISPATCH",
@@ -46,4 +47,30 @@ void p2_direct_dispatch_log_stage(p2_direct_dispatch_stage_t stage,
            dispatch_result == NULL ? "" : dispatch_result,
            failure_reason == NULL ? "" : failure_reason,
            elapsed_ms);
+}
+
+void p2_direct_dispatch_log_dedupe(const char *trace_id,
+                                   const char *wake_id,
+                                   const char *device_id,
+                                   const char *room,
+                                   const char *dispatch_id,
+                                   const char *job_id,
+                                   const char *dispatch_result,
+                                   uint32_t duplicate_wake,
+                                   uint32_t dedupe_hit,
+                                   uint32_t overflow)
+{
+    printf("[P2][DIRECT_METRIC] stage=WAKE_DEDUPE trace_id=%s wake_id=%s device_id=%s room=%s "
+           "dispatch_id=%s job_id=%s dispatch_result=%s duplicate_wake=%u dedupe_hit=%u "
+           "overflow=%u\n",
+           trace_id == NULL ? "" : trace_id,
+           wake_id == NULL ? "" : wake_id,
+           device_id == NULL ? "" : device_id,
+           room == NULL ? "" : room,
+           dispatch_id == NULL ? "" : dispatch_id,
+           job_id == NULL ? "" : job_id,
+           dispatch_result == NULL ? "" : dispatch_result,
+           (unsigned)duplicate_wake,
+           (unsigned)dedupe_hit,
+           (unsigned)overflow);
 }
