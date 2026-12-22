@@ -61,7 +61,6 @@ static uint32_t simulated_wake_ms;
 static uint32_t session_grant_ms;
 static uint32_t agent_ready_ms;
 static uint32_t live_transition_ms;
-static uint32_t sim_call_due_ms;
 static uint32_t last_periodic_metric_ms;
 static uint32_t wifi_reconnect_count;
 static bool wifi_was_connected;
@@ -598,8 +597,6 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
     agent_ready_ms = monotonic_ms();
     live_transition_ms = monotonic_ms();
-    sim_call_due_ms = live_transition_ms + P2_SIMULATED_CALL_DURATION_MS;
-    p1_simulated_call_start();
     if (simulated_wake_ms != 0) {
         ESP_LOGI(TAG,
                  "[P2][SIM_METRIC] wake_to_agent_ready_ms=%u ready_to_live_ms=%u "
@@ -649,8 +646,6 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
     session_grant_ms = 0;
     agent_ready_ms = 0;
     live_transition_ms = 0;
-    sim_call_due_ms = 0;
-    p1_simulated_call_reset();
 #endif
     wake_armed = true;
     if (!p2_transport_begin_wake(&p2_transport, current_wake_id, session_grant.trace_id)) {
@@ -704,11 +699,6 @@ void p2_monitor_task(void *arg)
                      p2_call_state_name(p2_transport.call_state));
             handle_wake_detected(0, 0);
         }
-        if (sim_call_due_ms != 0 && monotonic_ms() >= sim_call_due_ms) {
-            sim_call_due_ms = 0;
-            ESP_LOGW(TAG, "[P2][SIM_CALL] 30s timer elapsed, triggering hangup");
-            leave_room();
-        }
         if (monotonic_ms() >= last_periodic_metric_ms + P2_METRIC_PERIODIC_LOG_MS) {
             last_periodic_metric_ms = monotonic_ms();
             log_sim_wake_metrics("periodic_5s");
@@ -738,7 +728,6 @@ static void clear_session_locals(void)
     session_grant_ms = 0;
     agent_ready_ms = 0;
     live_transition_ms = 0;
-    sim_call_due_ms = 0;
 #endif
 }
 
@@ -758,9 +747,6 @@ static void commit_session_end_ex(const char *stage, bool publish_hangup)
     }
 #endif
     p1_media_set_silent();
-#ifdef CONFIG_LK_POC_SIMULATED_WAKE
-    p1_simulated_call_stop(stage);
-#endif
     clear_session_locals();
     p2_transport_apply_hangup(&p2_transport);
     log_p2_transport(stage);
