@@ -169,6 +169,7 @@ static p2_wake_dedupe_t wake_dedupe;
 static uint32_t reconnect_attempts;
 static uint64_t reconnect_due_ms;
 static bool reconnect_pending;
+static bool force_token_renewal;
 static uint64_t token_expires_monotonic_ms;
 static uint64_t token_renewal_retry_ms;
 static uint64_t token_last_renewed_ms;
@@ -253,6 +254,7 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
         reconnect_pending = false;
         reconnect_attempts = 0;
         reconnect_due_ms = 0;
+        force_token_renewal = false;
         token_renewal_retry_ms = 0;
         token_renewal_attempts = 0;
         if (reconnect_completed) {
@@ -279,6 +281,9 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
     }
 
     if (state == LIVEKIT_CONNECTION_STATE_RECONNECTING) {
+        if (!leaving_room) {
+            end_current_session(P2_SESSION_END_DISCONNECTED, false);
+        }
         p2_transport_mark_room_reconnecting(&p2_transport);
         ESP_LOGW(TAG,
                  "[P2][RECONNECT] sdk reconnecting state=%s room=%s identity=%s "
@@ -295,6 +300,10 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
     }
     if (state == LIVEKIT_CONNECTION_STATE_DISCONNECTED ||
         state == LIVEKIT_CONNECTION_STATE_FAILED) {
+        if (reason == LIVEKIT_FAILURE_REASON_BAD_TOKEN ||
+            reason == LIVEKIT_FAILURE_REASON_UNAUTHORIZED) {
+            force_token_renewal = true;
+        }
         p2_transport_mark_room_disconnected(&p2_transport);
         end_current_session(P2_SESSION_END_DISCONNECTED, false);
         if (!leaving_room && media_config.mode == P2_HANDSHAKE_MODE_DIRECT) {
@@ -1009,15 +1018,16 @@ static void handle_reconnect_retry(void)
     }
 
     bool renewed = true;
-    if (token_refresh_due(now_ms)) {
+    if (force_token_renewal || token_refresh_due(now_ms)) {
         renewed = renew_media_token("RECONNECT");
     }
     bool token_expired = token_expires_monotonic_ms == 0 ||
                          now_ms >= token_expires_monotonic_ms;
-    if (!renewed && token_expired) {
+    if (!renewed && (force_token_renewal || token_expired)) {
         schedule_reconnect_attempt("TOKEN_RENEW_FAILED");
         return;
     }
+    force_token_renewal = false;
 
     if (!p2_transport_mark_room_connecting(&p2_transport)) {
         ESP_LOGE(TAG,
@@ -1439,6 +1449,7 @@ void join_room(void)
     }
     strlcpy(current_room, media_config.room, sizeof(current_room));
     reconnect_pending = false;
+    force_token_renewal = false;
     reconnect_attempts = 0;
     reconnect_due_ms = 0;
     token_renewal_attempts = 0;

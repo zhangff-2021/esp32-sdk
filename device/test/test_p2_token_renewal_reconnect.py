@@ -7,6 +7,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAIN = ROOT / "main"
 KCONFIG = (MAIN / "Kconfig.projbuild").read_text(encoding="utf-8")
+SDKCONFIG_DEFAULTS = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
 EXAMPLE = (MAIN / "example.c").read_text(encoding="utf-8")
 HANDSHAKE = (MAIN / "p2_handshake.c").read_text(encoding="utf-8")
 HANDSHAKE_HEADER = (MAIN / "p2_handshake.h").read_text(encoding="utf-8")
@@ -146,9 +147,21 @@ class P2TokenRenewalReconnectTest(unittest.TestCase):
         ready = function_body(EXAMPLE, "static void on_agent_ready(")
         state = function_body(EXAMPLE, "static void on_state_changed(")
         self.assertIn("LIVEKIT_CONNECTION_STATE_RECONNECTING", state)
+        self.assertIn("end_current_session(P2_SESSION_END_DISCONNECTED, false)", state)
         self.assertIn("p2_transport_mark_room_reconnecting(&p2_transport)", state)
         self.assertIn("p2_transport.call_state == P2_CALL_STATE_RECONNECTING", ready)
         self.assertIn("ROOM_NOT_CONNECTED", ready)
+
+    def test_bad_token_forces_renewal_before_reconnect(self):
+        state = function_body(EXAMPLE, "static void on_state_changed(")
+        reconnect = function_body(EXAMPLE, "static void handle_reconnect_retry(")
+        self.assertIn("LIVEKIT_FAILURE_REASON_BAD_TOKEN", state)
+        self.assertIn("LIVEKIT_FAILURE_REASON_UNAUTHORIZED", state)
+        self.assertIn("force_token_renewal = true", state)
+        self.assertIn("force_token_renewal || token_refresh_due(now_ms)", reconnect)
+
+    def test_sdk_internal_retry_is_disabled_for_app_owned_reconnect(self):
+        self.assertIn("CONFIG_LK_MAX_RETRIES=0", SDKCONFIG_DEFAULTS)
 
     def test_token_deadline_uses_monotonic_clock(self):
         renewal = function_body(EXAMPLE, "static bool renew_media_token(")
