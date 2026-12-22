@@ -64,7 +64,7 @@ typedef enum {
 } p2_session_end_reason_t;
 
 typedef enum {
-    P2_SESSION_END_ENDED = 0,
+    P2_SESSION_END_END_REQUESTED = 0,
     P2_SESSION_END_ALREADY_IDLE,
     P2_SESSION_END_LOCAL_ONLY,
 } p2_session_end_result_t;
@@ -88,8 +88,8 @@ static const char *p2_session_end_reason_name(p2_session_end_reason_t reason)
 static const char *p2_session_end_result_name(p2_session_end_result_t result)
 {
     switch (result) {
-    case P2_SESSION_END_ENDED:
-        return "ENDED";
+    case P2_SESSION_END_END_REQUESTED:
+        return "END_REQUESTED";
     case P2_SESSION_END_ALREADY_IDLE:
         return "ALREADY_IDLE";
     case P2_SESSION_END_LOCAL_ONLY:
@@ -478,6 +478,22 @@ static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)
     (void)payload;
 }
 
+static void on_participant_info(const livekit_participant_info_t *info, void *ctx)
+{
+    (void)ctx;
+    if (info == NULL || info->identity == NULL ||
+        info->state != LIVEKIT_PARTICIPANT_STATE_DISCONNECTED ||
+        p2_transport.call_state == P2_CALL_STATE_IDLE) {
+        return;
+    }
+    if (p2_transport.session.agent_identity[0] == '\0' ||
+        strcmp(info->identity, p2_transport.session.agent_identity) != 0) {
+        return;
+    }
+    ESP_LOGI(TAG, "[P2] agent disconnected identity=%s; ending active session", info->identity);
+    end_current_session(P2_SESSION_END_AGENT_ENDED, false);
+}
+
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
 {
     (void)ctx;
@@ -671,19 +687,16 @@ static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx
 
 void handle_ready_timeout(void)
 {
-#ifdef CONFIG_LK_P2_DIRECT_DISPATCH
-    (void)ready_deadline_ms;
-    return;
-#else
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
     if (ready_deadline_ms == 0 || now_ms < ready_deadline_ms) {
         return;
     }
+#ifndef CONFIG_LK_P2_DIRECT_DISPATCH
     if (!p2_transport_apply_ready_timeout(&p2_transport)) {
         return;
     }
-    end_current_session(P2_SESSION_END_ERROR, false);
 #endif
+    end_current_session(P2_SESSION_END_ERROR, true);
 }
 
 void handle_wake_detected(int wake_word_index, int wakenet_model_index)
@@ -775,6 +788,15 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
                                             p2_transport.session.trace_id)) {
         ESP_LOGE(TAG, "[P2] direct dispatch state transition rejected wake_id=%s trace_id=%s",
                  current_wake_id, p2_transport.session.trace_id);
+        p2_direct_dispatch_response_t cleanup_response;
+        if (p2_direct_dispatch_delete(media_config.endpoint, current_room,
+                                      dispatch_response.dispatch_id, current_wake_id,
+                                      p2_transport.session.trace_id, &cleanup_response)) {
+            ESP_LOGW(TAG,
+                     "[P2] direct dispatch cleanup requested after transition failure "
+                     "dispatch_id=%s trace_id=%s",
+                     dispatch_response.dispatch_id, p2_transport.session.trace_id);
+        }
         direct_dispatch_active = false;
         end_current_session(P2_SESSION_END_ERROR, false);
         current_wake_id[0] = '\0';
@@ -923,7 +945,7 @@ static bool end_current_session(p2_session_end_reason_t reason, bool publish_han
                                      ? "END_REQUESTED"
                                      : p2_direct_dispatch_result_name(delete_response.result);
         if (dispatch_deleted) {
-            result = P2_SESSION_END_ENDED;
+            result = P2_SESSION_END_END_REQUESTED;
         }
     }
 #endif
@@ -935,7 +957,7 @@ static bool end_current_session(p2_session_end_reason_t reason, bool publish_han
                                p2_transport.session.session_id, reason,
                                (uint32_t)esp_log_timestamp(),
                                p2_transport.session.trace_id);
-        result = P2_SESSION_END_ENDED;
+        result = P2_SESSION_END_END_REQUESTED;
     }
 #endif
     p1_media_set_silent();
@@ -1050,7 +1072,8 @@ void join_room(void)
             .kind = LIVEKIT_MEDIA_TYPE_AUDIO,
             .renderer = media_get_renderer()
         },
-        .on_state_changed = on_state_changed
+        .on_state_changed = on_state_changed,
+        .on_participant_info = on_participant_info
     };
     if (livekit_room_create(&room_handle, &room_options) != LIVEKIT_ERR_NONE) {
         ESP_LOGE(TAG, "Failed to create room");

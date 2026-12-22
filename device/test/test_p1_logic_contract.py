@@ -93,7 +93,7 @@ class P1LogicTest(unittest.TestCase):
         self.assertIn("wake_id", source)
         self.assertIn("received_at_ms", source)
         self.assertIn("p1_ready_accept", source)
-        self.assertNotIn("on_participant_info", source)
+        self.assertIn("on_participant_info", source)
 
     def test_example_uses_booting_and_connecting_room_states(self):
         source = (ROOT / "main" / "p2_transport.h").read_text(encoding="utf-8")

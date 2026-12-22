@@ -63,6 +63,7 @@ class P2SessionEndTest(unittest.TestCase):
     def test_all_end_paths_use_unified_entry(self):
         for signature, reason in (
             ("void leave_room(void)", "P2_SESSION_END_USER_HANGUP"),
+            ("static void on_participant_info", "P2_SESSION_END_AGENT_ENDED"),
         ):
             body = function_body(signature, occurrence=1 if signature == "static void on_mqtt_session_end" else 0)
             self.assertIn("end_current_session(", body)
@@ -87,6 +88,7 @@ class P2SessionEndTest(unittest.TestCase):
     def test_direct_dispatch_failures_use_unified_error_cleanup(self):
         body = function_body("void handle_wake_detected(")
         self.assertEqual(body.count("end_current_session(P2_SESSION_END_ERROR, false)"), 2)
+        self.assertIn("p2_direct_dispatch_delete(", body)
         self.assertNotIn("p2_transport_apply_hangup(&p2_transport)", body)
 
     def test_end_session_stops_mic_and_keeps_room(self):
@@ -120,8 +122,9 @@ class P2SessionEndTest(unittest.TestCase):
     def test_delete_result_uses_requested_not_confirmed(self):
         body = function_body("static bool end_current_session(", occurrence=1)
         self.assertIn('? "END_REQUESTED"', body)
-        self.assertIn("result = P2_SESSION_END_ENDED", body)
-        self.assertIn("P2_SESSION_END_ENDED", body)
+        self.assertIn("result = P2_SESSION_END_END_REQUESTED", body)
+        self.assertIn("P2_SESSION_END_END_REQUESTED", body)
+        self.assertNotIn("P2_SESSION_END_ENDED", EXAMPLE)
 
     def test_dedupe_clear_api_exists(self):
         self.assertIn("void p2_wake_dedupe_clear", DEDUP_HEADER)
