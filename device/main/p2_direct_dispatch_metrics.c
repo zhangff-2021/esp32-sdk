@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 static const char *const kStageNames[P2_DIRECT_DISPATCH_STAGE_COUNT] = {
     "WAKE_TO_CREATE_DISPATCH",
@@ -73,4 +74,29 @@ void p2_direct_dispatch_log_dedupe(const char *trace_id,
            (unsigned)duplicate_wake,
            (unsigned)dedupe_hit,
            (unsigned)overflow);
+}
+
+void p2_direct_dispatch_log_session_end(const char *trace_id,
+                                        const char *wake_id,
+                                        const char *device_id,
+                                        const char *room,
+                                        const char *dispatch_id,
+                                        const char *job_id,
+                                        const char *end_reason,
+                                        const char *end_result,
+                                        bool room_kept,
+                                        const char *capturer)
+{
+    printf("[P2][DIRECT_METRIC] stage=SESSION_END trace_id=%s wake_id=%s device_id=%s room=%s "
+           "dispatch_id=%s job_id=%s end_reason=%s end_result=%s room_kept=%d capturer=%s\n",
+           trace_id == NULL ? "" : trace_id,
+           wake_id == NULL ? "" : wake_id,
+           device_id == NULL ? "" : device_id,
+           room == NULL ? "" : room,
+           dispatch_id == NULL ? "" : dispatch_id,
+           job_id == NULL ? "" : job_id,
+           end_reason == NULL ? "" : end_reason,
+           end_result == NULL ? "" : end_result,
+           room_kept ? 1 : 0,
+           capturer == NULL ? "" : capturer);
 }

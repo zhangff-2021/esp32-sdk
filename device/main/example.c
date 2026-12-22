@@ -56,6 +56,48 @@
 #define P2_SIMULATED_CALL_DURATION_MS ((uint32_t)CONFIG_LK_POC_SIMULATED_CALL_DURATION_MS)
 #define P2_METRIC_PERIODIC_LOG_MS 5000U
 
+typedef enum {
+    P2_SESSION_END_USER_HANGUP = 0,
+    P2_SESSION_END_AGENT_ENDED,
+    P2_SESSION_END_ERROR,
+    P2_SESSION_END_DISCONNECTED,
+} p2_session_end_reason_t;
+
+typedef enum {
+    P2_SESSION_END_ENDED = 0,
+    P2_SESSION_END_ALREADY_IDLE,
+    P2_SESSION_END_LOCAL_ONLY,
+} p2_session_end_result_t;
+
+static const char *p2_session_end_reason_name(p2_session_end_reason_t reason)
+{
+    switch (reason) {
+    case P2_SESSION_END_USER_HANGUP:
+        return "USER_HANGUP";
+    case P2_SESSION_END_AGENT_ENDED:
+        return "AGENT_ENDED";
+    case P2_SESSION_END_ERROR:
+        return "ERROR";
+    case P2_SESSION_END_DISCONNECTED:
+        return "DISCONNECTED";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+static const char *p2_session_end_result_name(p2_session_end_result_t result)
+{
+    switch (result) {
+    case P2_SESSION_END_ENDED:
+        return "ENDED";
+    case P2_SESSION_END_ALREADY_IDLE:
+        return "ALREADY_IDLE";
+    case P2_SESSION_END_LOCAL_ONLY:
+    default:
+        return "LOCAL_ONLY";
+    }
+}
+
 static uint32_t monotonic_ms(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
@@ -112,8 +154,7 @@ static uint32_t dedupe_wake_seq;
 
 static void log_p2_transport(const char *stage);
 static void clear_session_locals(void);
-static void commit_session_end(const char *stage);
-static void commit_session_end_ex(const char *stage, bool publish_hangup);
+static bool end_current_session(p2_session_end_reason_t reason, bool publish_hangup);
 static bool apply_platform_session_grant(const char *payload, size_t length,
                                          const char *caller,
                                          char *reason_out, size_t reason_size);
@@ -189,7 +230,7 @@ static void on_state_changed(livekit_connection_state_t state, void *ctx)
     }
     if (state == LIVEKIT_CONNECTION_STATE_DISCONNECTED) {
         p2_transport_mark_room_disconnected(&p2_transport);
-        commit_session_end("disconnected");
+        end_current_session(P2_SESSION_END_DISCONNECTED, false);
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
         wifi_was_connected = false;
 #endif
@@ -434,7 +475,7 @@ static void on_mqtt_session_end(const char *payload, size_t length, void *ctx)
 {
     (void)ctx;
     ESP_LOGI(TAG, "[P2][MQTT] session end received; closing session locally");
-    commit_session_end_ex("session_end", false);
+    end_current_session(P2_SESSION_END_AGENT_ENDED, false);
 }
 
 static void on_agent_ready(const livekit_rpc_invocation_t *invocation, void *ctx)
@@ -722,7 +763,7 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
                  p2_direct_dispatch_result_name(dispatch_response.result),
                  current_wake_id, p2_transport.session.trace_id);
         direct_dispatch_active = false;
-        p2_transport_apply_hangup(&p2_transport);
+        end_current_session(P2_SESSION_END_ERROR, false);
         current_wake_id[0] = '\0';
         return;
     }
@@ -736,7 +777,7 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
         ESP_LOGE(TAG, "[P2] direct dispatch state transition rejected wake_id=%s trace_id=%s",
                  current_wake_id, p2_transport.session.trace_id);
         direct_dispatch_active = false;
-        p2_transport_apply_hangup(&p2_transport);
+        end_current_session(P2_SESSION_END_ERROR, false);
         current_wake_id[0] = '\0';
         return;
     }
@@ -843,12 +884,35 @@ static void clear_session_locals(void)
 #endif
 }
 
-static void commit_session_end_ex(const char *stage, bool publish_hangup)
+static bool end_current_session(p2_session_end_reason_t reason, bool publish_hangup)
 {
+    const char *stage = p2_session_end_reason_name(reason);
+    p2_session_end_result_t result = P2_SESSION_END_LOCAL_ONLY;
     if (!accepted_ready && !direct_dispatch_active &&
         p2_transport.call_state == P2_CALL_STATE_IDLE) {
-        return;
+        p2_direct_dispatch_log_session_end(p2_transport.session.trace_id,
+                                           current_wake_id, P2_DEVICE_ID, current_room,
+                                           p2_transport.session.dispatch_id,
+                                           p2_transport.session.job_id,
+                                           stage,
+                                           p2_session_end_result_name(P2_SESSION_END_ALREADY_IDLE),
+                                           p2_transport.room_kept,
+                                           p2_capturer_state_name(p2_transport.capturer));
+        ESP_LOGI(TAG, "[P2] session end ignored reason=%s result=ALREADY_IDLE room_kept=%d",
+                 stage, p2_transport.room_kept ? 1 : 0);
+        return false;
     }
+    char wake_id[64];
+    char dispatch_id[128];
+    char job_id[128];
+    char trace_id[128];
+    strlcpy(wake_id, p2_transport.session.wake_id, sizeof(wake_id));
+    if (wake_id[0] == '\0') {
+        strlcpy(wake_id, current_wake_id, sizeof(wake_id));
+    }
+    strlcpy(dispatch_id, p2_transport.session.dispatch_id, sizeof(dispatch_id));
+    strlcpy(job_id, p2_transport.session.job_id, sizeof(job_id));
+    strlcpy(trace_id, p2_transport.session.trace_id, sizeof(trace_id));
 #ifdef CONFIG_LK_P2_USE_MQTT_CONTROL
     if (publish_hangup && p2_transport.session.session_id[0] != '\0') {
         char reason[32];
@@ -857,19 +921,30 @@ static void commit_session_end_ex(const char *stage, bool publish_hangup)
                                p2_transport.session.session_id, reason,
                                (uint32_t)esp_log_timestamp(),
                                p2_transport.session.trace_id);
+        result = P2_SESSION_END_ENDED;
     }
 #endif
     p1_media_set_silent();
+#ifdef CONFIG_LK_P2_DIRECT_DISPATCH
+    p2_wake_dedupe_clear(&wake_dedupe);
+#endif
     clear_session_locals();
     p2_transport_apply_hangup(&p2_transport);
+    p2_direct_dispatch_log_session_end(trace_id, wake_id, P2_DEVICE_ID, current_room,
+                                       dispatch_id, job_id, stage,
+                                       p2_session_end_result_name(result),
+                                       p2_transport.room_kept,
+                                       p2_capturer_state_name(p2_transport.capturer));
+    ESP_LOGI(TAG,
+             "[P2] session ended reason=%s result=%s room_kept=%d capturer=%s "
+             "wake_id=%s dispatch_id=%s job_id=%s trace_id=%s",
+             stage, p2_session_end_result_name(result), p2_transport.room_kept ? 1 : 0,
+             p2_capturer_state_name(p2_transport.capturer),
+             wake_id, dispatch_id, job_id, trace_id);
     log_p2_transport(stage);
     logMemoryAndStacks(stage);
     leaving_room = false;
-}
-
-static void commit_session_end(const char *stage)
-{
-    commit_session_end_ex(stage, true);
+    return true;
 }
 
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
@@ -1019,5 +1094,5 @@ void leave_room(void)
         ESP_LOGE(TAG, "Room not created");
         return;
     }
-    commit_session_end("hangup");
+    end_current_session(P2_SESSION_END_USER_HANGUP, true);
 }

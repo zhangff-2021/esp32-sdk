@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,6 +42,17 @@ void p2_direct_dispatch_log_dedupe(const char *trace_id,
                                    uint32_t duplicate_wake,
                                    uint32_t dedupe_hit,
                                    uint32_t overflow);
+
+void p2_direct_dispatch_log_session_end(const char *trace_id,
+                                        const char *wake_id,
+                                        const char *device_id,
+                                        const char *room,
+                                        const char *dispatch_id,
+                                        const char *job_id,
+                                        const char *end_reason,
+                                        const char *end_result,
+                                        bool room_kept,
+                                        const char *capturer);
 
 #ifdef __cplusplus
 }

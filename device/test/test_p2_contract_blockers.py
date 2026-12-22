@@ -151,7 +151,7 @@ class P2ContractBlockerTest(unittest.TestCase):
     def test_hangup_does_not_close_room(self):
         self.assertNotIn("livekit_room_close", EXAMPLE)
         self.assertNotIn("livekit_room_destroy", EXAMPLE)
-        self.assertIn("commit_session_end(\"hangup\")", EXAMPLE)
+        self.assertIn("end_current_session(P2_SESSION_END_USER_HANGUP, true)", EXAMPLE)
 
     def test_room_kept_is_runtime_state(self):
         self.assertIn("bool room_kept", TRANSPORT_HEADER)
@@ -166,7 +166,7 @@ class P2ContractBlockerTest(unittest.TestCase):
         timeout_body = self.function_body("void handle_ready_timeout(void)\n{")
         self.assertIn("p2_transport_apply_ready_timeout", timeout_body)
         self.assertIn("clear_session_locals();", timeout_body)
-        self.assertNotIn("commit_session_end", timeout_body)
+        self.assertNotIn("end_current_session", timeout_body)
         clear_body = self.function_body("static void clear_session_locals(void)\n{")
         for field in ("wake_armed", "session_grant", "pending_grant", "current_wake_id"):
             self.assertIn(field, clear_body)
