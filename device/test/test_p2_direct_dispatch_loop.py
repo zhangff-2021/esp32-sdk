@@ -29,6 +29,11 @@ class P2DirectDispatchLoopTest(unittest.TestCase):
         self.assertIn("AgentDispatchService/CreateDispatch", source)
         self.assertIn("Bearer", source)
 
+    def test_direct_dispatch_default_build_is_safe(self):
+        defaults = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
+        self.assertNotIn("CONFIG_LK_P2_DIRECT_DISPATCH=y", defaults)
+        self.assertNotIn("CONFIG_LK_P2_ALLOW_RESTRICTED_MEDIA_BYPASS=y", defaults)
+
     def test_direct_dispatch_logs_are_redacted(self):
         source = (MAIN / "p2_direct_dispatch.c").read_text(encoding="utf-8")
         self.assertNotIn("token=%s", source)

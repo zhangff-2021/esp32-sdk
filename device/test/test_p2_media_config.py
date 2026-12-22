@@ -80,8 +80,8 @@ class P2MediaConfigTest(unittest.TestCase):
         source = self.media_source()
         static_parse = source.split("bool p2_media_config_use_static(", 1)[1]
         self.assertIn("output->mode = P2_HANDSHAKE_MODE_DIRECT", static_parse)
-        self.assertIn("#ifndef CONFIG_LK_P2_ALLOW_STATIC_MEDIA_BYPASS", static_parse)
-        self.assertIn("return false;", static_parse.split("#ifndef CONFIG_LK_P2_ALLOW_STATIC_MEDIA_BYPASS", 1)[1])
+        self.assertIn("#if !P2_MEDIA_ALLOW_STATIC_BYPASS", static_parse)
+        self.assertIn("return false;", static_parse.split("#if !P2_MEDIA_ALLOW_STATIC_BYPASS", 1)[1])
 
     def test_cache_jwt_room_and_identity_must_match(self):
         source = self.media_source()

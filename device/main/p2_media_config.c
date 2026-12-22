@@ -354,7 +354,7 @@ bool p2_media_config_cache_load(p2_media_config_t *output)
 
 bool p2_media_config_use_static(p2_media_config_t *output)
 {
-#ifndef CONFIG_LK_P2_ALLOW_STATIC_MEDIA_BYPASS
+#if !P2_MEDIA_ALLOW_STATIC_BYPASS
     (void)output;
     return false;
 #else

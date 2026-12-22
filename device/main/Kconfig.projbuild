@@ -11,6 +11,7 @@ menu "LiveKit Example"
         bool "Use MQTT 3.1.1 direct control plane (P2 PoC)"
         default n
         depends on LK_P2_USE_DIRECT_LIVEKIT
+        select LK_P2_ALLOW_RESTRICTED_MEDIA_BYPASS
         help
             Connect to the device-server MQTT control plane using the credentials
             returned by handshake. Keep disabled by default; gateway remains the
@@ -24,6 +25,15 @@ menu "LiveKit Example"
             Allow the device to call LiveKit CreateDispatch directly after WakeNet.
             This is production-relevant only when a restricted dispatch credential
             is configured. Never reuse the administrator LiveKit API Secret.
+
+    config LK_P2_ALLOW_RESTRICTED_MEDIA_BYPASS
+        bool "Allow PoC static media bypass for direct dispatch"
+        default n
+        depends on LK_P2_DIRECT_DISPATCH
+        help
+            Allow the restricted PoC static media/JWT bypass to supply endpoint,
+            room and identity when the handshake cache is unavailable. Keep disabled
+            in production builds unless the static credential is provisioned securely.
 
     config LK_P2_DISPATCH_CREDENTIAL_TOKEN
         string "Restricted CreateDispatch credential token"

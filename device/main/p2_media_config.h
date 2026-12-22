@@ -12,6 +12,14 @@ extern "C" {
 #define P2_MEDIA_CACHE_TTL_SEC 43200u
 #define P2_MEDIA_CACHE_HARD_LIMIT_SEC 46800u
 
+#if defined(CONFIG_LK_P2_ALLOW_RESTRICTED_MEDIA_BYPASS)
+#define P2_MEDIA_ALLOW_STATIC_BYPASS 1
+#elif defined(CONFIG_LK_P2_ALLOW_STATIC_MEDIA_BYPASS)
+#define P2_MEDIA_ALLOW_STATIC_BYPASS 1
+#else
+#define P2_MEDIA_ALLOW_STATIC_BYPASS 0
+#endif
+
 typedef struct {
     char endpoint[257];
     char client_id[257];
