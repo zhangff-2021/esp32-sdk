@@ -55,6 +55,33 @@ menu "LiveKit Example"
         default "frontdesk"
         depends on LK_P2_DIRECT_DISPATCH
 
+    config LK_P2_DIRECT_DISPATCH_TIMEOUT_MS
+        int "Device-direct CreateDispatch HTTP timeout in milliseconds"
+        default 8000
+        depends on LK_P2_DIRECT_DISPATCH
+        range 1000 60000
+        help
+            Maximum time to wait for one CreateDispatch HTTP attempt.
+
+    config LK_P2_DIRECT_DISPATCH_MAX_ATTEMPTS
+        int "Maximum device-direct CreateDispatch attempts per wake"
+        default 2
+        depends on LK_P2_DIRECT_DISPATCH
+        range 1 5
+        help
+            Retry limit for transient CreateDispatch failures. All attempts use
+            the same wake_id so the server can treat them as one logical wake.
+
+    config LK_P2_AGENT_JOIN_TIMEOUT_MS
+        int "Agent join timeout in milliseconds"
+        default 15000
+        depends on LK_P2_DIRECT_DISPATCH
+        range 1000 120000
+        help
+            If no agent participant joins the room within this window after a
+            successful CreateDispatch, end the session through the unified
+            endSession path.
+
     config LK_P2_WAKE_DEDUPE_WINDOW_MS
         int "Wake dedupe window in milliseconds"
         default 60000

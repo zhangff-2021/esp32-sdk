@@ -150,6 +150,10 @@ static bool direct_dispatch_active;
 static p2_wake_dedupe_t wake_dedupe;
 #if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
 static uint32_t dedupe_wake_seq;
+static uint32_t direct_agent_join_deadline_ms;
+static uint32_t direct_dispatch_created_ms;
+static bool direct_agent_joined;
+static uint32_t direct_dispatch_retry_count;
 #endif
 
 static void log_p2_transport(const char *stage);
@@ -482,8 +486,31 @@ static void on_participant_info(const livekit_participant_info_t *info, void *ct
 {
     (void)ctx;
     if (info == NULL || info->identity == NULL ||
-        info->state != LIVEKIT_PARTICIPANT_STATE_DISCONNECTED ||
         p2_transport.call_state == P2_CALL_STATE_IDLE) {
+        return;
+    }
+#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
+    if (info->kind == LIVEKIT_PARTICIPANT_KIND_AGENT &&
+        info->state == LIVEKIT_PARTICIPANT_STATE_ACTIVE && direct_dispatch_active &&
+        !direct_agent_joined) {
+        direct_agent_joined = true;
+        direct_agent_join_deadline_ms = 0;
+        ESP_LOGI(TAG, "[P2] agent joined identity=%s state=%s capturer=%s",
+                 info->identity, p2_call_state_name(p2_transport.call_state),
+                 p2_capturer_state_name(p2_transport.capturer));
+        p2_direct_dispatch_log_stage(P2_DIRECT_DISPATCH_STAGE_CREATE_DISPATCH_TO_AGENT_JOINED,
+                                     p2_transport.session.trace_id, current_wake_id,
+                                     P2_DEVICE_ID, current_room, media_config.identity,
+                                     p2_transport.session.dispatch_id,
+                                     p2_transport.session.job_id,
+                                     info->identity, "SUCCESS", "CREATE_DISPATCH_TO_AGENT_JOINED",
+                                     direct_dispatch_created_ms != 0
+                                         ? (unsigned long)(monotonic_ms() - direct_dispatch_created_ms)
+                                         : 0);
+        return;
+    }
+#endif
+    if (info->state != LIVEKIT_PARTICIPANT_STATE_DISCONNECTED) {
         return;
     }
     if (p2_transport.session.agent_identity[0] == '\0' ||
@@ -699,6 +726,30 @@ void handle_ready_timeout(void)
     end_current_session(P2_SESSION_END_ERROR, true);
 }
 
+#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
+void handle_agent_join_timeout(void)
+{
+    uint32_t now_ms = monotonic_ms();
+    if (direct_agent_join_deadline_ms == 0 || direct_agent_joined ||
+        now_ms < direct_agent_join_deadline_ms) {
+        return;
+    }
+    unsigned long elapsed_ms = direct_dispatch_created_ms != 0
+                                   ? (unsigned long)(now_ms - direct_dispatch_created_ms)
+                                   : 0;
+    p2_direct_dispatch_log_failure("CREATE_DISPATCH_TO_AGENT_JOINED",
+                                   p2_transport.session.trace_id, current_wake_id,
+                                   p2_transport.session.dispatch_id, "AGENT_JOIN_TIMEOUT",
+                                   direct_dispatch_retry_count,
+                                   CONFIG_LK_P2_AGENT_JOIN_TIMEOUT_MS, elapsed_ms);
+    ESP_LOGE(TAG,
+             "[P2] agent join timeout wake_id=%s trace_id=%s dispatch_id=%s elapsed_ms=%lu",
+             current_wake_id, p2_transport.session.trace_id,
+             p2_transport.session.dispatch_id, elapsed_ms);
+    end_current_session(P2_SESSION_END_ERROR, true);
+}
+#endif
+
 void handle_wake_detected(int wake_word_index, int wakenet_model_index)
 {
     uint32_t now_ms = (uint32_t)esp_log_timestamp();
@@ -774,6 +825,12 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
         ESP_LOGE(TAG, "[P2] direct dispatch failed result=%s wake_id=%s trace_id=%s",
                  p2_direct_dispatch_result_name(dispatch_response.result),
                  current_wake_id, p2_transport.session.trace_id);
+        p2_direct_dispatch_log_failure("WAKE_TO_CREATE_DISPATCH",
+                                       p2_transport.session.trace_id, current_wake_id,
+                                       dispatch_response.dispatch_id, "CREATE_DISPATCH_FAILED",
+                                       dispatch_response.retry_count,
+                                       CONFIG_LK_P2_DIRECT_DISPATCH_TIMEOUT_MS,
+                                       dispatch_response.elapsed_ms);
         direct_dispatch_active = false;
         end_current_session(P2_SESSION_END_ERROR, false);
         current_wake_id[0] = '\0';
@@ -781,6 +838,11 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
     }
     p2_wake_dedupe_complete(&wake_dedupe, P2_DEVICE_ID, current_wake_id, current_room,
                             dispatch_response.dispatch_id, dispatch_response.job_id);
+    direct_dispatch_retry_count = dispatch_response.retry_count;
+    direct_dispatch_created_ms = monotonic_ms();
+    direct_agent_joined = false;
+    direct_agent_join_deadline_ms = direct_dispatch_created_ms +
+                                    CONFIG_LK_P2_AGENT_JOIN_TIMEOUT_MS;
     if (!p2_transport_apply_direct_dispatch(&p2_transport, current_wake_id, current_room,
                                             media_config.identity, dispatch_response.dispatch_id,
                                             dispatch_response.job_id,
@@ -848,6 +910,7 @@ void p2_monitor_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(1000));
         handle_ready_timeout();
 #ifdef CONFIG_LK_P2_DIRECT_DISPATCH
+        handle_agent_join_timeout();
         p2_wake_dedupe_cleanup(&wake_dedupe, (uint32_t)esp_log_timestamp());
 #endif
 #ifdef CONFIG_LK_POC_SIMULATED_WAKE
@@ -902,6 +965,12 @@ static void clear_session_locals(void)
     session_grant_ms = 0;
     agent_ready_ms = 0;
     live_transition_ms = 0;
+#endif
+#if defined(CONFIG_LK_P2_DIRECT_DISPATCH)
+    direct_agent_join_deadline_ms = 0;
+    direct_dispatch_created_ms = 0;
+    direct_agent_joined = false;
+    direct_dispatch_retry_count = 0;
 #endif
 }
 

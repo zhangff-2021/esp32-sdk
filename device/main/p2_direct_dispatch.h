@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,6 +20,7 @@ typedef struct {
     char job_id[128];
     char agent_identity[128];
     p2_direct_dispatch_result_t result;
+    uint32_t retry_count;
     unsigned long elapsed_ms;
 } p2_direct_dispatch_response_t;
 

@@ -54,6 +54,15 @@ void p2_direct_dispatch_log_session_end(const char *trace_id,
                                         bool room_kept,
                                         const char *capturer);
 
+void p2_direct_dispatch_log_failure(const char *stage,
+                                    const char *trace_id,
+                                    const char *wake_id,
+                                    const char *dispatch_id,
+                                    const char *failure_reason,
+                                    uint32_t retry_count,
+                                    uint32_t timeout_ms,
+                                    unsigned long elapsed_ms);
+
 #ifdef __cplusplus
 }
 #endif

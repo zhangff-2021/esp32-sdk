@@ -37,8 +37,15 @@
 
 #define P2_DIRECT_DISPATCH_PATH "/twirp/livekit.AgentDispatchService/CreateDispatch"
 #define P2_DIRECT_DISPATCH_DELETE_PATH "/twirp/livekit.AgentDispatchService/DeleteDispatch"
-#define P2_DIRECT_DISPATCH_TIMEOUT_MS 8000U
 #define P2_DIRECT_DISPATCH_RESPONSE_MAX 8192U
+
+#ifndef CONFIG_LK_P2_DIRECT_DISPATCH_TIMEOUT_MS
+#define CONFIG_LK_P2_DIRECT_DISPATCH_TIMEOUT_MS 8000U
+#endif
+
+#ifndef CONFIG_LK_P2_DIRECT_DISPATCH_MAX_ATTEMPTS
+#define CONFIG_LK_P2_DIRECT_DISPATCH_MAX_ATTEMPTS 2U
+#endif
 
 static const char *TAG = "p2_direct_dispatch";
 
@@ -129,7 +136,7 @@ static bool dispatch_delete_request(const char *endpoint,
     esp_http_client_config_t config = {
         .url = url,
         .method = HTTP_METHOD_POST,
-        .timeout_ms = P2_DIRECT_DISPATCH_TIMEOUT_MS,
+        .timeout_ms = CONFIG_LK_P2_DIRECT_DISPATCH_TIMEOUT_MS,
         .crt_bundle_attach = esp_crt_bundle_attach,
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
@@ -197,84 +204,122 @@ bool p2_direct_dispatch_create(const char *endpoint,
         return false;
     }
 
-    char *body = heap_caps_malloc(P2_DIRECT_DISPATCH_RESPONSE_MAX + 1, MALLOC_CAP_SPIRAM);
-    if (body == NULL) {
-        body = malloc(P2_DIRECT_DISPATCH_RESPONSE_MAX + 1);
+    uint32_t max_attempts = CONFIG_LK_P2_DIRECT_DISPATCH_MAX_ATTEMPTS;
+    if (max_attempts == 0) {
+        max_attempts = 1;
     }
-    if (body == NULL) {
-        response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
-        return false;
-    }
-    body[0] = '\0';
-    dispatch_response_t response_ctx = {
-        .buffer = body,
-        .capacity = P2_DIRECT_DISPATCH_RESPONSE_MAX + 1,
-        .used = 0,
-        .overflow = false,
-    };
+    const char *failure_reason = "CREATE_DISPATCH_FAILED";
 
-    cJSON *request = cJSON_CreateObject();
-    if (request == NULL) {
-        free(body);
-        return false;
-    }
-    cJSON_AddStringToObject(request, "room", room);
-    cJSON_AddStringToObject(request, "agent_name", agent);
-    cJSON *metadata = cJSON_CreateObject();
-    if (metadata != NULL) {
-        cJSON_AddStringToObject(metadata, "wake_id", wake_id);
-        cJSON_AddStringToObject(metadata, "trace_id", trace_id);
-        cJSON_AddStringToObject(metadata, "device_id", device_id);
-        cJSON_AddItemToObject(request, "metadata", metadata);
-    }
-    char *post_field = cJSON_PrintUnformatted(request);
-    cJSON_Delete(request);
-    if (post_field == NULL) {
-        free(body);
-        return false;
-    }
+    for (uint32_t attempt = 1; attempt <= max_attempts; ++attempt) {
+        char *body = heap_caps_malloc(P2_DIRECT_DISPATCH_RESPONSE_MAX + 1, MALLOC_CAP_SPIRAM);
+        if (body == NULL) {
+            body = malloc(P2_DIRECT_DISPATCH_RESPONSE_MAX + 1);
+        }
+        if (body == NULL) {
+            response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
+            response->retry_count = attempt;
+            failure_reason = "RESPONSE_ALLOC_FAILED";
+            break;
+        }
+        body[0] = '\0';
+        dispatch_response_t response_ctx = {
+            .buffer = body,
+            .capacity = P2_DIRECT_DISPATCH_RESPONSE_MAX + 1,
+            .used = 0,
+            .overflow = false,
+        };
 
-    char url[512];
-    snprintf(url, sizeof(url), "%s%s", endpoint, P2_DIRECT_DISPATCH_PATH);
-    char authorization[1024];
-    snprintf(authorization, sizeof(authorization), "Bearer %s", P2_DISPATCH_CREDENTIAL_TOKEN);
-    esp_http_client_config_t config = {
-        .url = url,
-        .method = HTTP_METHOD_POST,
-        .timeout_ms = P2_DIRECT_DISPATCH_TIMEOUT_MS,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .event_handler = dispatch_http_event_handler,
-        .user_data = &response_ctx,
-    };
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (client == NULL) {
+        cJSON *request = cJSON_CreateObject();
+        if (request == NULL) {
+            free(body);
+            response->retry_count = attempt;
+            failure_reason = "REQUEST_ALLOC_FAILED";
+            continue;
+        }
+        cJSON_AddStringToObject(request, "room", room);
+        cJSON_AddStringToObject(request, "agent_name", agent);
+        cJSON *metadata = cJSON_CreateObject();
+        if (metadata != NULL) {
+            cJSON_AddStringToObject(metadata, "wake_id", wake_id);
+            cJSON_AddStringToObject(metadata, "trace_id", trace_id);
+            cJSON_AddStringToObject(metadata, "device_id", device_id);
+            cJSON_AddItemToObject(request, "metadata", metadata);
+        }
+        char *post_field = cJSON_PrintUnformatted(request);
+        cJSON_Delete(request);
+        if (post_field == NULL) {
+            free(body);
+            response->retry_count = attempt;
+            failure_reason = "REQUEST_SERIALIZE_FAILED";
+            continue;
+        }
+
+        char url[512];
+        snprintf(url, sizeof(url), "%s%s", endpoint, P2_DIRECT_DISPATCH_PATH);
+        char authorization[1024];
+        snprintf(authorization, sizeof(authorization), "Bearer %s", P2_DISPATCH_CREDENTIAL_TOKEN);
+        esp_http_client_config_t config = {
+            .url = url,
+            .method = HTTP_METHOD_POST,
+            .timeout_ms = CONFIG_LK_P2_DIRECT_DISPATCH_TIMEOUT_MS,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .event_handler = dispatch_http_event_handler,
+            .user_data = &response_ctx,
+        };
+        esp_http_client_handle_t client = esp_http_client_init(&config);
+        if (client == NULL) {
+            free(post_field);
+            free(body);
+            response->retry_count = attempt;
+            failure_reason = "HTTP_CLIENT_INIT_FAILED";
+            continue;
+        }
+        esp_http_client_set_header(client, "authorization", authorization);
+        esp_http_client_set_header(client, "content-type", "application/json");
+        esp_http_client_set_header(client, "accept", "application/json");
+        esp_http_client_set_post_field(client, post_field, (int)strlen(post_field));
+
+        esp_err_t err = esp_http_client_perform(client);
+        int status = esp_http_client_get_status_code(client);
+        esp_http_client_cleanup(client);
         free(post_field);
-        free(body);
-        return false;
-    }
-    esp_http_client_set_header(client, "authorization", authorization);
-    esp_http_client_set_header(client, "content-type", "application/json");
-    esp_http_client_set_header(client, "accept", "application/json");
-    esp_http_client_set_post_field(client, post_field, (int)strlen(post_field));
 
-    esp_err_t err = esp_http_client_perform(client);
-    int status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
-    free(post_field);
+        bool transient = false;
+        if (err == ESP_ERR_HTTP_CONNECTING || err == ESP_ERR_HTTP_FETCH_HEADER ||
+            err == ESP_ERR_HTTP_INVALID_TRANSPORT) {
+            response->result = P2_DIRECT_DISPATCH_RESULT_TIMEOUT;
+            failure_reason = "CREATE_DISPATCH_TIMEOUT";
+            transient = true;
+        } else if (err == ESP_ERR_HTTP_CONNECT && status == 0) {
+            response->result = P2_DIRECT_DISPATCH_RESULT_TIMEOUT;
+            failure_reason = "CREATE_DISPATCH_TIMEOUT";
+            transient = true;
+        } else if (err != ESP_OK || status < 200 || status >= 300 || response_ctx.overflow) {
+            response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
+            failure_reason = "CREATE_DISPATCH_FAILED";
+            transient = true;
+        } else if (!parse_dispatch_response(body, response_ctx.used, response)) {
+            response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
+            failure_reason = "CREATE_DISPATCH_PARSE_FAILED";
+            transient = true;
+        } else {
+            response->result = P2_DIRECT_DISPATCH_RESULT_SUCCESS;
+            failure_reason = "";
+        }
+        free(body);
+        response->retry_count = attempt;
+        if (response->result == P2_DIRECT_DISPATCH_RESULT_SUCCESS || !transient) {
+            break;
+        }
+        if (attempt < max_attempts) {
+            ESP_LOGW(TAG,
+                     "CreateDispatch transient failure reason=%s attempt=%u/%u wake_id=%s trace_id=%s",
+                     failure_reason, (unsigned)attempt, (unsigned)max_attempts,
+                     wake_id, trace_id);
+        }
+    }
 
     response->elapsed_ms = (unsigned long)(monotonic_ms() - started_ms);
-    if (err == ESP_ERR_HTTP_CONNECTING || err == ESP_ERR_HTTP_FETCH_HEADER ||
-        err == ESP_ERR_HTTP_INVALID_TRANSPORT) {
-        response->result = P2_DIRECT_DISPATCH_RESULT_TIMEOUT;
-    } else if (err != ESP_OK || status < 200 || status >= 300 || response_ctx.overflow) {
-        response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
-    } else if (!parse_dispatch_response(body, response_ctx.used, response)) {
-        response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
-    } else {
-        response->result = P2_DIRECT_DISPATCH_RESULT_SUCCESS;
-    }
-    free(body);
-
     p2_dispatch_credential_log_summary("create", response->dispatch_id, trace_id,
                                        p2_direct_dispatch_result_name(response->result),
                                        response->elapsed_ms);
@@ -283,9 +328,15 @@ bool p2_direct_dispatch_create(const char *endpoint,
                                  response->dispatch_id, response->job_id,
                                  response->agent_identity,
                                  p2_direct_dispatch_result_name(response->result),
-                                 response->result == P2_DIRECT_DISPATCH_RESULT_SUCCESS
-                                     ? "" : "CREATE_DISPATCH_FAILED",
+                                 failure_reason,
                                  response->elapsed_ms);
+    if (response->result != P2_DIRECT_DISPATCH_RESULT_SUCCESS) {
+        p2_direct_dispatch_log_failure("WAKE_TO_CREATE_DISPATCH", trace_id, wake_id,
+                                       response->dispatch_id, failure_reason,
+                                       response->retry_count,
+                                       CONFIG_LK_P2_DIRECT_DISPATCH_TIMEOUT_MS,
+                                       response->elapsed_ms);
+    }
     return response->result == P2_DIRECT_DISPATCH_RESULT_SUCCESS;
 }
 
