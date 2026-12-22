@@ -165,8 +165,8 @@ class P2ContractBlockerTest(unittest.TestCase):
     def test_timeout_clears_session_without_idling_commit(self):
         timeout_body = self.function_body("void handle_ready_timeout(void)\n{")
         self.assertIn("p2_transport_apply_ready_timeout", timeout_body)
-        self.assertIn("clear_session_locals();", timeout_body)
-        self.assertNotIn("end_current_session", timeout_body)
+        self.assertIn("end_current_session(P2_SESSION_END_ERROR, false)", timeout_body)
+        self.assertNotIn("clear_session_locals();", timeout_body)
         clear_body = self.function_body("static void clear_session_locals(void)\n{")
         for field in ("wake_armed", "session_grant", "pending_grant", "current_wake_id"):
             self.assertIn(field, clear_body)

@@ -184,7 +184,7 @@ class P2TransportContractTest(unittest.TestCase):
         self.assertIn('log_p2_transport("session_grant")', self.example)
         self.assertIn('log_p2_transport("ready")', self.example)
         self.assertIn('end_current_session(P2_SESSION_END_USER_HANGUP, true)', self.example)
-        self.assertIn('log_p2_transport("ready_timeout")', self.example)
+        self.assertIn("end_current_session(P2_SESSION_END_ERROR, false)", self.example)
 
     def test_disconnect_fallback_is_scoped_to_real_failures(self):
         self.assertIn("!leaving_room", self.example)

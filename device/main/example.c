@@ -682,8 +682,7 @@ void handle_ready_timeout(void)
     if (!p2_transport_apply_ready_timeout(&p2_transport)) {
         return;
     }
-    clear_session_locals();
-    log_p2_transport("ready_timeout");
+    end_current_session(P2_SESSION_END_ERROR, false);
 #endif
 }
 
@@ -921,7 +920,7 @@ static bool end_current_session(p2_session_end_reason_t reason, bool publish_han
                                                           dispatch_id, wake_id, trace_id,
                                                           &delete_response);
         dispatch_delete_result = dispatch_deleted
-                                     ? "ENDED"
+                                     ? "END_REQUESTED"
                                      : p2_direct_dispatch_result_name(delete_response.result);
         if (dispatch_deleted) {
             result = P2_SESSION_END_ENDED;

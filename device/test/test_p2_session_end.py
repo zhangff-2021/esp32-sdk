@@ -2,6 +2,7 @@
 
 import pathlib
 import unittest
+import re
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -11,6 +12,26 @@ METRICS_HEADER = (MAIN / "p2_direct_dispatch_metrics.h").read_text(encoding="utf
 METRICS_SOURCE = (MAIN / "p2_direct_dispatch_metrics.c").read_text(encoding="utf-8")
 DEDUP_HEADER = (MAIN / "p2_wake_dedupe.h").read_text(encoding="utf-8")
 DIRECT_DISPATCH_HEADER = (MAIN / "p2_direct_dispatch.h").read_text(encoding="utf-8")
+TRANSPORT_MODULE_PATH = MAIN / "p2_transport.c"
+TRANSPORT_SOURCE = TRANSPORT_MODULE_PATH.read_text(encoding="utf-8")
+
+
+def load_transport_module():
+    match = re.search(
+        r"bool p2_transport_apply_hangup\(p2_transport_state_t \*state\)\s*\{(.*?)\n\}",
+        TRANSPORT_SOURCE,
+        re.S,
+    )
+    assert match, "p2_transport_apply_hangup not found"
+    body = match.group(1)
+    return {
+        "idempotent_guard": "state->call_state == P2_CALL_STATE_IDLE" in body,
+        "silent": "state->capturer = P2_CAPTURER_SILENT" in body,
+        "room_kept": "state->room_kept = false" not in body,
+        "idle": "state->call_state = P2_CALL_STATE_IDLE" in body,
+        "clears_dispatch": "state->session.dispatch_id[0] = '\\0'" in body,
+        "clears_job": "state->session.job_id[0] = '\\0'" in body,
+    }
 
 
 def function_body(signature, occurrence=0):
@@ -96,8 +117,18 @@ class P2SessionEndTest(unittest.TestCase):
         body = function_body("static bool end_current_session(", occurrence=1)
         self.assertIn("p2_direct_dispatch_log_session_end", body)
 
+    def test_delete_result_uses_requested_not_confirmed(self):
+        body = function_body("static bool end_current_session(", occurrence=1)
+        self.assertIn('? "END_REQUESTED"', body)
+        self.assertIn("result = P2_SESSION_END_ENDED", body)
+        self.assertIn("P2_SESSION_END_ENDED", body)
+
     def test_dedupe_clear_api_exists(self):
         self.assertIn("void p2_wake_dedupe_clear", DEDUP_HEADER)
+
+    def test_transport_hangup_is_idempotent_and_clears_runtime_state(self):
+        body = load_transport_module()
+        self.assertTrue(all(body.values()), body)
 
 
 if __name__ == "__main__":
