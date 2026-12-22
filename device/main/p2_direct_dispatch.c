@@ -217,7 +217,7 @@ bool p2_direct_dispatch_create(const char *endpoint,
         }
         if (body == NULL) {
             response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
-            response->retry_count = attempt;
+            response->retry_count = attempt > 0 ? attempt - 1 : 0;
             failure_reason = "RESPONSE_ALLOC_FAILED";
             break;
         }
@@ -232,7 +232,7 @@ bool p2_direct_dispatch_create(const char *endpoint,
         cJSON *request = cJSON_CreateObject();
         if (request == NULL) {
             free(body);
-            response->retry_count = attempt;
+            response->retry_count = attempt > 0 ? attempt - 1 : 0;
             failure_reason = "REQUEST_ALLOC_FAILED";
             continue;
         }
@@ -249,7 +249,7 @@ bool p2_direct_dispatch_create(const char *endpoint,
         cJSON_Delete(request);
         if (post_field == NULL) {
             free(body);
-            response->retry_count = attempt;
+            response->retry_count = attempt > 0 ? attempt - 1 : 0;
             failure_reason = "REQUEST_SERIALIZE_FAILED";
             continue;
         }
@@ -270,7 +270,7 @@ bool p2_direct_dispatch_create(const char *endpoint,
         if (client == NULL) {
             free(post_field);
             free(body);
-            response->retry_count = attempt;
+            response->retry_count = attempt > 0 ? attempt - 1 : 0;
             failure_reason = "HTTP_CLIENT_INIT_FAILED";
             continue;
         }
@@ -285,8 +285,7 @@ bool p2_direct_dispatch_create(const char *endpoint,
         free(post_field);
 
         bool transient = false;
-        if (err == ESP_ERR_HTTP_CONNECTING || err == ESP_ERR_HTTP_FETCH_HEADER ||
-            err == ESP_ERR_HTTP_INVALID_TRANSPORT) {
+        if (err == ESP_ERR_HTTP_CONNECTING || err == ESP_ERR_HTTP_FETCH_HEADER) {
             response->result = P2_DIRECT_DISPATCH_RESULT_TIMEOUT;
             failure_reason = "CREATE_DISPATCH_TIMEOUT";
             transient = true;
@@ -294,6 +293,10 @@ bool p2_direct_dispatch_create(const char *endpoint,
             response->result = P2_DIRECT_DISPATCH_RESULT_TIMEOUT;
             failure_reason = "CREATE_DISPATCH_TIMEOUT";
             transient = true;
+        } else if (err == ESP_ERR_HTTP_INVALID_TRANSPORT) {
+            response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
+            failure_reason = "CREATE_DISPATCH_INVALID_TRANSPORT";
+            transient = false;
         } else if (err != ESP_OK || status < 200 || status >= 300 || response_ctx.overflow) {
             response->result = P2_DIRECT_DISPATCH_RESULT_FAILED;
             failure_reason = "CREATE_DISPATCH_FAILED";
@@ -307,7 +310,7 @@ bool p2_direct_dispatch_create(const char *endpoint,
             failure_reason = "";
         }
         free(body);
-        response->retry_count = attempt;
+        response->retry_count = attempt > 0 ? attempt - 1 : 0;
         if (response->result == P2_DIRECT_DISPATCH_RESULT_SUCCESS || !transient) {
             break;
         }
@@ -332,7 +335,8 @@ bool p2_direct_dispatch_create(const char *endpoint,
                                  response->elapsed_ms);
     if (response->result != P2_DIRECT_DISPATCH_RESULT_SUCCESS) {
         p2_direct_dispatch_log_failure("WAKE_TO_CREATE_DISPATCH", trace_id, wake_id,
-                                       response->dispatch_id, failure_reason,
+                                       device_id, room, identity, response->dispatch_id,
+                                       failure_reason,
                                        response->retry_count,
                                        CONFIG_LK_P2_DIRECT_DISPATCH_TIMEOUT_MS,
                                        response->elapsed_ms);

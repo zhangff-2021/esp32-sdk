@@ -104,17 +104,24 @@ void p2_direct_dispatch_log_session_end(const char *trace_id,
 void p2_direct_dispatch_log_failure(const char *stage,
                                     const char *trace_id,
                                     const char *wake_id,
+                                    const char *device_id,
+                                    const char *room,
+                                    const char *identity,
                                     const char *dispatch_id,
                                     const char *failure_reason,
                                     uint32_t retry_count,
                                     uint32_t timeout_ms,
                                     unsigned long elapsed_ms)
 {
-    printf("[P2][DIRECT_METRIC] stage=%s trace_id=%s wake_id=%s dispatch_id=%s "
+    printf("[P2][DIRECT_METRIC] stage=%s trace_id=%s wake_id=%s device_id=%s room=%s "
+           "identity=%s dispatch_id=%s "
            "failure_reason=%s retry_count=%u timeout_ms=%u elapsed_ms=%lu\n",
            stage == NULL ? "" : stage,
            trace_id == NULL ? "" : trace_id,
            wake_id == NULL ? "" : wake_id,
+           device_id == NULL ? "" : device_id,
+           room == NULL ? "" : room,
+           identity == NULL ? "" : identity,
            dispatch_id == NULL ? "" : dispatch_id,
            failure_reason == NULL ? "" : failure_reason,
            (unsigned)retry_count,

@@ -69,7 +69,8 @@ class P2DispatchFailureTimeoutTest(unittest.TestCase):
     def test_failure_metric_has_retry_and_timeout_fields(self):
         source = METRICS_HEADER + METRICS_SOURCE
         self.assertIn("p2_direct_dispatch_log_failure", source)
-        for field in ("failure_reason", "retry_count", "timeout_ms", "dispatch_id", "trace_id"):
+        for field in ("failure_reason", "retry_count", "timeout_ms", "dispatch_id", "trace_id",
+                      "device_id", "room", "identity"):
             self.assertIn(field, source)
 
     def test_agent_join_timeout_uses_unified_cleanup(self):
@@ -89,8 +90,7 @@ class P2DispatchFailureTimeoutTest(unittest.TestCase):
 
     def test_failed_create_logs_reason_and_cleans_session(self):
         body = function_body(EXAMPLE, "void handle_wake_detected(")
-        self.assertIn("p2_direct_dispatch_log_failure", body)
-        self.assertIn("CREATE_DISPATCH_FAILED", body)
+        self.assertNotIn("p2_direct_dispatch_log_failure", body)
         self.assertIn("end_current_session(P2_SESSION_END_ERROR, false)", body)
 
     def test_clear_session_locals_resets_failure_timeout_state(self):

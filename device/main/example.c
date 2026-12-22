@@ -739,6 +739,7 @@ void handle_agent_join_timeout(void)
                                    : 0;
     p2_direct_dispatch_log_failure("CREATE_DISPATCH_TO_AGENT_JOINED",
                                    p2_transport.session.trace_id, current_wake_id,
+                                   P2_DEVICE_ID, current_room, media_config.identity,
                                    p2_transport.session.dispatch_id, "AGENT_JOIN_TIMEOUT",
                                    direct_dispatch_retry_count,
                                    CONFIG_LK_P2_AGENT_JOIN_TIMEOUT_MS, elapsed_ms);
@@ -825,12 +826,6 @@ void handle_wake_detected(int wake_word_index, int wakenet_model_index)
         ESP_LOGE(TAG, "[P2] direct dispatch failed result=%s wake_id=%s trace_id=%s",
                  p2_direct_dispatch_result_name(dispatch_response.result),
                  current_wake_id, p2_transport.session.trace_id);
-        p2_direct_dispatch_log_failure("WAKE_TO_CREATE_DISPATCH",
-                                       p2_transport.session.trace_id, current_wake_id,
-                                       dispatch_response.dispatch_id, "CREATE_DISPATCH_FAILED",
-                                       dispatch_response.retry_count,
-                                       CONFIG_LK_P2_DIRECT_DISPATCH_TIMEOUT_MS,
-                                       dispatch_response.elapsed_ms);
         direct_dispatch_active = false;
         end_current_session(P2_SESSION_END_ERROR, false);
         current_wake_id[0] = '\0';
