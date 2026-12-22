@@ -3,8 +3,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#define P2_DISPATCH_ALLOWED_ROOM "room-a"
-#define P2_DISPATCH_ALLOWED_AGENT "frontdesk"
+#ifndef CONFIG_LK_P2_DISPATCH_ALLOWED_ROOM
+#define CONFIG_LK_P2_DISPATCH_ALLOWED_ROOM "room-a"
+#endif
+#ifndef CONFIG_LK_P2_DISPATCH_ALLOWED_AGENT
+#define CONFIG_LK_P2_DISPATCH_ALLOWED_AGENT "frontdesk"
+#endif
 
 #if defined(CONFIG_LK_P2_DIRECT_DISPATCH) && defined(CONFIG_LK_P2_DISPATCH_CREDENTIAL_TOKEN)
 #define P2_DISPATCH_CREDENTIAL_CONFIGURED 1
@@ -33,8 +37,8 @@ bool p2_dispatch_credential_allows(p2_dispatch_credential_kind_t credential_kind
     if (room == NULL || agent == NULL || room[0] == '\0' || agent[0] == '\0') {
         return false;
     }
-    return strcmp(room, P2_DISPATCH_ALLOWED_ROOM) == 0 &&
-           strcmp(agent, P2_DISPATCH_ALLOWED_AGENT) == 0;
+    return strcmp(room, CONFIG_LK_P2_DISPATCH_ALLOWED_ROOM) == 0 &&
+           strcmp(agent, CONFIG_LK_P2_DISPATCH_ALLOWED_AGENT) == 0;
 }
 
 void p2_dispatch_credential_log_summary(const char *stage,

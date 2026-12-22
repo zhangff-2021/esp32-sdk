@@ -30,14 +30,14 @@ class P2DispatchCredentialContractTest(unittest.TestCase):
 
     def test_credential_boundary_is_allowlist_based(self):
         for symbol in (
-            "P2_DISPATCH_ALLOWED_ROOM",
-            "P2_DISPATCH_ALLOWED_AGENT",
+            "CONFIG_LK_P2_DISPATCH_ALLOWED_ROOM",
+            "CONFIG_LK_P2_DISPATCH_ALLOWED_AGENT",
             "P2_DISPATCH_CREDENTIAL_KIND_RESTRICTED",
             "P2_DISPATCH_CREDENTIAL_KIND_ADMIN",
         ):
             self.assertIn(symbol, self.source + self.header)
-        self.assertIn("strcmp(room, P2_DISPATCH_ALLOWED_ROOM)", self.source)
-        self.assertIn("strcmp(agent, P2_DISPATCH_ALLOWED_AGENT)", self.source)
+        self.assertIn("strcmp(room, CONFIG_LK_P2_DISPATCH_ALLOWED_ROOM)", self.source)
+        self.assertIn("strcmp(agent, CONFIG_LK_P2_DISPATCH_ALLOWED_AGENT)", self.source)
 
     def test_admin_secret_is_rejected_as_dispatch_credential(self):
         source_and_header = self.source + self.header
